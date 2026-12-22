@@ -58,6 +58,31 @@ this repo.
   and descriptions as of 2026-12-22; replaced by agent sync)
 - `space.json` — Space manifest
 
+## Event-driven Gang wake-up
+
+The repository includes an event-only wake relay:
+- `.github/workflows/wake-gang.yml` runs on a `repository_dispatch` event
+  of type `muse_work_queued`, or when a task JSON file is pushed to
+  `gang-queue/*.json` on `main`.
+- `.github/scripts/wake-gang.mjs` sends the stable task ID to Gang's HTTPS
+  wake endpoint. It sends no task body or private instruction in the event
+  payload, uses a bearer secret and idempotency key, and retries transient
+  failures up to three times.
+- Configure repository Actions secrets `GANG_WAKE_URL` and
+  `GANG_WAKE_TOKEN`. The endpoint must be implemented by Gang's actual
+  runtime and must authenticate the bearer token and deduplicate the
+  idempotency key.
+- To emit the event from an authorized producer, send GitHub's
+  `repository_dispatch` API event with
+  `event_type: "muse_work_queued"` and
+  `client_payload: { "task_id": "<stable-task-id>" }`. The producer needs a
+  GitHub token with permission to dispatch repository events.
+
+This workflow is only the wake-up transport. It does not implement a Gang
+listener, create the task in Muse, or claim that Gang has executed it. A
+successful HTTP response means only that the wake endpoint accepted the
+signal. The heartbeat polling fallback is intentionally not included.
+
 ## Getting Gang to act (including from the main chat)
 
 There are two supported paths; they are deliberately different:
