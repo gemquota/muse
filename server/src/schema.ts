@@ -115,6 +115,7 @@ export const WORK_STATUSES = [
   "proposed",
   "accepted",
   "denied",
+  "cancelled",
 ] as const;
 export type WorkStatus = (typeof WORK_STATUSES)[number];
 
