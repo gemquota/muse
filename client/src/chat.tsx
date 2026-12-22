@@ -1436,7 +1436,7 @@ function WorkTracker({
             >Priority ↑</button>
             <button
               type="button"
-              `aria-label={`Stop tracking task ${w.title}`}`
+              aria-label={`Stop tracking task ${w.title}`}
               className="rounded-full border border-[var(--border)] px-2 py-0.5 text-[10px] text-[var(--danger)] disabled:opacity-40"
               disabled={manage.isPending}
               onClick={() => manage.mutate({ id: w.id, status: "cancelled" })}
