@@ -4289,6 +4289,37 @@ export const Actions = {
     },
   }),
 
+  manageWorkItem: defineAction({
+    description:
+      "User-side task management: change priority, progress, due date or lifecycle state for a tracked task. Cancelling is explicit; it does not claim to stop an already-running external agent process.",
+    request: z.object({
+      id: z.number().int(),
+      priority: z.enum(["low", "normal", "high", "urgent"]).optional(),
+      progress: z.number().min(0).max(100).optional(),
+      dueAt: z.string().max(60).nullable().optional(),
+      status: z.enum(["queued", "working", "blocked", "cancelled"]).optional(),
+    }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [item] = await db.select().from(schema.workItems)
+        .where(eq(schema.workItems.id, args.id)).limit(1);
+      if (!item) throw new Error("That task no longer exists.");
+      const now = new Date();
+      await db.update(schema.workItems).set({
+        ...(args.priority !== undefined ? { priority: args.priority } : {}),
+        ...(args.progress !== undefined ? { progress: Math.round(args.progress) } : {}),
+        ...(args.dueAt !== undefined ? { dueAt: args.dueAt } : {}),
+        ...(args.status !== undefined ? { status: args.status } : {}),
+        ...(args.status === "working" && !item.startedAt ? { startedAt: now.toISOString() } : {}),
+        ...(args.status === "cancelled" ? { completedAt: now.toISOString() } : {}),
+        updatedAt: now,
+      }).where(eq(schema.workItems.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
   clearFinishedWork: defineAction({
     description:
       "Clears finished tracked-work rows (done/failed/denied) for one thread, or everywhere when nodeId is omitted. Active work is never cleared.",
@@ -4301,7 +4332,7 @@ export const Actions = {
         .from(schema.workItems)
         .where(
           and(
-            inArray(schema.workItems.status, ["done", "failed", "denied"]),
+            inArray(schema.workItems.status, ["done", "failed", "denied", "cancelled"]),
             ...(args.nodeId !== undefined
               ? [eq(schema.workItems.nodeId, args.nodeId)]
               : []),
