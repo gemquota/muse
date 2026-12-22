@@ -49,6 +49,52 @@ this repo.
   and descriptions as of 2026-12-22; replaced by agent sync)
 - `space.json` — Space manifest
 
+## Getting Gang to act (including from the main chat)
+
+There are two supported paths; they are deliberately different:
+
+1. **Act from the hub:** open a chat, select **Agent** (not Fast), and give
+   Gang the instruction. Agent mode dispatches a full-privilege task through
+   `ctx.agent.spawnTask`; Gang can use the normal Muse tools, memory,
+   connectors and Space-editing routes, including editing this Space. The
+   item detail **Ask agent** action uses the same route and opens a tracked
+   agent chat about that item.
+2. **Surface a Space in the main chat:** use **Open** on its Space tile.
+   The `launchSpace` action asks Gang to surface the real Space/link in the
+   main chat and records pending/surfaced/failed. This is a platform handoff,
+   not browser navigation.
+
+The Space SDK source available to this repository does not expose a
+documented arbitrary "post this exact user prompt into the main chat" action.
+Do not fake one with a made-up deep link or claim that `spawnTask` is the
+same thing as a user-visible main-chat message. When a task needs to edit a
+Space, Agent mode is the reliable route; when the user specifically needs the
+Space surfaced, use Open and let Gang provide the real platform link. A future
+SDK-supported main-chat handoff can replace this limitation without changing
+the workspace model.
+
+## Reliability and verification
+
+- Bulk two-way sync builds a complete instruction block separately for every
+  target thread. Each block carries that thread's own node ID, peer identity
+  or real chat key; no instruction is borrowed from the first thread.
+- Delivery acknowledgements only update outbound user messages that are
+  actually queued or failed. Imported history and assistant messages cannot
+  be marked delivered by supplying their IDs.
+- File-preview callbacks revalidate the path against the current allowlisted
+  snapshot and the preview rules before storing content. A callback cannot
+  create a preview for an arbitrary path just because its filename is not
+  secret-looking.
+- Agent callbacks execute without a viewer identity in this runtime. Payload
+  validation and task-specific expected-action routing are useful safeguards,
+  but they are not a substitute for caller authentication. The host SDK's
+  callback authorization contract must be verified before treating these
+  callbacks as independently authenticated endpoints; the public source
+  alone cannot prove that boundary.
+- Build/typecheck verification must run inside the Muse Space host because
+  this repository references platform-local SDK/dependency archives. A
+  successful public GitHub commit is not a successful platform build.
+
 ## Honest limits
 
 - A Space cannot literally become the Muse app. Real chat, connectors,
