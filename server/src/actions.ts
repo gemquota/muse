@@ -2632,7 +2632,29 @@ export const Actions = {
     }),
     response: z.object({ ok: z.boolean() }),
     async handler(ctx, args) {
-      if (isSecretPath(args.path)) return { ok: false };
+      // Revalidate the callback path against the current allowlisted snapshot;
+      // a callback must not be able to create previews for arbitrary paths.
+      const cleaned = cleanFileEntry({
+        path: args.path,
+        type: "file",
+        size: null,
+        mtime: null,
+      });
+      if (!cleaned || cleaned.path !== args.path) return { ok: false };
+      const meta = await getMeta(ctx);
+      const version = Number(meta.get("files_version") ?? "0") || 0;
+      const [entry] = await ctx
+        .db<typeof schema>()
+        .select()
+        .from(schema.fileEntries)
+        .where(
+          and(
+            eq(schema.fileEntries.version, version),
+            eq(schema.fileEntries.path, args.path),
+          ),
+        )
+        .limit(1);
+      if (!entry || previewRefusal(entry)) return { ok: false };
       const content = args.state === "done" ? args.content.slice(0, 30000) : "";
       await ctx
         .db<typeof schema>()
@@ -3354,9 +3376,11 @@ export const Actions = {
         `Threads to sync (most recently active first):`,
         ...lines,
         ``,
-        `For EACH thread, in order:`,
-        ...syncInstructionsFor(targets[0] as NodeRow, threadLink(targets[0] as NodeRow)).slice(1),
-        `(Apply those three steps per thread with that thread's node id / peer slug.)`,
+        `For EACH thread, in order, execute a separate complete block below. Never reuse another thread's node id, peer slug, title, or external key:`,
+        ...targets.flatMap((node, index) => [
+          `THREAD ${index + 1} — hub node ${node.id}`,
+          ...syncInstructionsFor(node, threadLink(node)),
+        ]),
         ``,
         `Prioritise threads with queued outbound messages and peer threads (replies). If a thread cannot be identified or a peer is not connected, completeChatSync it as "partial" with the reason and move on — never guess a destination, never claim a send that did not happen, never import invented messages.`,
         `When every thread is done, call completeChatSync once more with {"status":"ok","note":"<summary>"} (no nodeId) to stamp the global sync.`,
@@ -3438,7 +3462,12 @@ export const Actions = {
       let updated = 0;
       for (const row of rows) {
         const payload = messagePayload(row);
-        if (payload.syncState === "sent" && args.status === "sent") continue;
+        // Only outbound user messages that are still queued/failed may be
+        // acknowledged. Never let a callback rewrite imported or assistant
+        // messages merely by guessing their numeric ids.
+        if (row.role !== "user" || (payload.syncState !== "queued" && payload.syncState !== "failed")) {
+          continue;
+        }
         payload.syncState = args.status;
         payload.syncedAt = new Date().toISOString();
         if (args.note) payload.syncNote = args.note;
