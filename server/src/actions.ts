@@ -4156,7 +4156,7 @@ export const Actions = {
 
   handoffToMainChat: defineAction({
     description:
-      "Creates a tracked, idempotent handoff asking Gang to publish the supplied instruction as a user-visible message in Muse main chat. Gang must use a real supported main-chat posting capability and report posted/blocked/failed; spawnTask acceptance alone is not proof of posting.",
+      "Creates a tracked handoff asking Gang to publish the supplied instruction as a user-visible message in Muse main chat. Gang must use a real supported main-chat posting capability and report posted/blocked/failed; spawnTask acceptance alone is not proof of posting.",
     request: z.object({
       text: z.string().trim().min(1).max(12000),
       title: z.string().trim().min(1).max(200).default("Main chat handoff"),
