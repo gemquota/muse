@@ -4,20 +4,30 @@ import {
   Archive,
   Bookmark,
   Check,
+  CornerUpRight,
   ExternalLink,
   Folder,
   FolderPlus,
   HardDriveDownload,
+  Hash,
   Info,
+  Link2,
+  MessageCircle,
   Pencil,
   Play,
   Plus,
   RefreshCw,
   Settings,
   Sparkles,
+  Trash2,
+  Users,
   X,
 } from "lucide-react";
+import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
+import type { Actions } from "../../server/src/actions";
 import { api } from "./api";
+
+const FIELDS = actionFields<typeof Actions>();
 import {
   Chip,
   EmptyState,
@@ -26,6 +36,7 @@ import {
   Sheet,
   folderPath,
   ghostBtn, primaryBtn,
+  metaStr,
   timeAgo,
   useHub,
   type FeedItem,
@@ -33,7 +44,13 @@ import {
   type Node
 } from "./shared";
 import { FolderPicker, FolderTree, NodeRow } from "./tree";
-import { WorkStatusChip } from "./chat";
+import {
+  channelLabelOf,
+  isChannelChat,
+  isLinkedChat,
+  isMainChat,
+  peerOf,
+} from "./chat";
 import {
   NodeTile,
   TileGrid,
@@ -44,6 +61,27 @@ import {
   useViewMode,
   type SortMode,
 } from "./tiles";
+import { ReorderableList, ReorderableModules } from "./layout";
+import { WorkItemCard } from "./work";
+
+// Home status card ("Your Muse, organised your way") can be cleared;
+// per-device, like place-keeping. Settings → This device brings it back.
+const HOME_CARD_KEY = "muse-hub-home-card-v1";
+function homeCardCleared(): boolean {
+  try {
+    return localStorage.getItem(HOME_CARD_KEY) === "cleared";
+  } catch {
+    return false;
+  }
+}
+function setHomeCardCleared(cleared: boolean) {
+  try {
+    if (cleared) localStorage.setItem(HOME_CARD_KEY, "cleared");
+    else localStorage.removeItem(HOME_CARD_KEY);
+  } catch {
+    // Storage unavailable: the card just follows the default.
+  }
+}
 
 /** Splice a reordered visible subset back into the full manual order. */
 function spliceOrder(fullIds: number[], subsetNew: number[]): number[] {
@@ -58,247 +96,240 @@ export function HomeSection() {
   const hub = useHub();
   const { state } = hub;
   const active = state.nodes.filter((n) => !n.archived);
-  const pinned = active.filter((n) => n.pinned);
+  const pinned = sortNodes(active.filter((n) => n.pinned), "manual");
   const recentChats = active.filter((n) => n.kind === "chat").slice(0, 4);
   const goals = active.filter((n) => n.kind === "goal" && n.status !== "done").slice(0, 4);
   const feed = state.feedItems.filter((f) => f.state === "new").slice(0, 5);
+  const tileActions = useNodeTileActions();
+  const [expandedWorkId, setExpandedWorkId] = useState<number | null>(null);
+  const [cardCleared, setCardCleared] = useState(homeCardCleared);
 
-  const sync = useMutation({
-    mutationFn: () => api.requestSync({}),
-    onSuccess: (r) => {
-      hub.notice(
-        r.ok
-          ? "Sync requested — your agent is inventorying Muse and will push spaces, chats, goals, connectors and library in."
-          : `Sync couldn't start: ${r.error ?? "unknown error"}`,
-      );
-      hub.refresh();
-    },
-    onError: (e) => hub.notice(e instanceof Error ? e.message : "Sync failed."),
-  });
-  const scan = useMutation({
-    mutationFn: () => api.refreshInventory({}),
-    onSuccess: (r) => {
-      hub.notice(r.note);
-      hub.refresh();
-    },
-    onError: (e) => hub.notice(e instanceof Error ? e.message : "Scan failed."),
-  });
+  const countSections = SECTION_META.filter((s) =>
+    ["chat", "spaces", "feed", "ideas", "goals", "connectors", "library", "files", "organise"].includes(s.id),
+  );
+  const countFor = (id: string) =>
+    id === "organise"
+      ? state.folders.length
+      : id === "files"
+        ? state.sync.filesEntries
+        : id === "feed"
+          ? state.feedItems.filter((f) => f.state === "new").length
+          : active.filter(
+              (n) =>
+                n.kind ===
+                ({ chat: "chat", spaces: "space", ideas: "idea", goals: "goal", connectors: "connector", library: "library" } as Record<string, Kind>)[id],
+            ).length;
 
   return (
-    <div className="flex flex-col gap-6">
-      <section aria-label="Sync status" className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <Sparkles size={18} style={{ color: "var(--accent)" }} />
-          <h2 className="font-display text-base font-bold text-[var(--text)]">
-            Your Muse, organised your way
-          </h2>
-        </div>
-        <p className="mt-1 text-sm text-[var(--dim)]">
-          Catalog as of {state.sync.catalogAsOf}
-          {state.sync.lastSyncAt
-            ? ` · last synced ${timeAgo(state.sync.lastSyncAt)} (${state.sync.lastSyncSource})`
-            : " · seeded from your spaces on disk, not yet agent-synced"}
-          {state.sync.syncPendingAt
-            ? ` · sync requested ${timeAgo(state.sync.syncPendingAt)}, waiting on your agent`
-            : ""}
-          . Folders, pins and archives survive every sync.
-          <br />
-          Chats: {state.sync.linkedChats} linked, {state.sync.peerChats} peer
-          {state.sync.pendingOutbound > 0
-            ? `, ${state.sync.pendingOutbound} queued to send`
-            : ""}
-          {state.sync.lastChatSyncAt
-            ? ` · two-way synced ${timeAgo(state.sync.lastChatSyncAt)}`
-            : " · two-way sync not run yet"}
-          {state.sync.chatSyncPendingAt ? " · sync in progress…" : ""}.
-        </p>
-        <div className="mt-3 flex flex-wrap gap-2">
-          <button
-            type="button"
-            aria-label="Sync from Muse: agent inventories spaces, chats, goals, connectors and library"
-            className={primaryBtn}
-            disabled={sync.isPending}
-            onClick={() => sync.mutate()}
-          >
-            <span className="flex items-center gap-1.5">
-              <RefreshCw size={15} /> {sync.isPending ? "Requesting…" : "Sync from Muse"}
-            </span>
-          </button>
-          <button
-            type="button"
-            aria-label="Try live disk scan of sibling spaces"
-            className={ghostBtn}
-            disabled={scan.isPending}
-            onClick={() => scan.mutate()}
-          >
-            <span className="flex items-center gap-1.5">
-              <HardDriveDownload size={15} /> Disk scan
-            </span>
-          </button>
-          <button
-            type="button"
-            aria-label="New chat"
-            className={ghostBtn}
-            onClick={() => hub.createIn("chat")}
-          >
-            New chat
-          </button>
-          <button
-            type="button"
-            aria-label="Capture an idea"
-            className={ghostBtn}
-            onClick={() => hub.createIn("idea")}
-          >
-            Capture idea
-          </button>
-        </div>
-      </section>
-
-      {state.workItems.length > 0 && (
-        <section aria-label="Tracked work">
-          <SectionTitle title="Work" actionLabel="Open chat" onAction={() => hub.go("chat")} />
-          <ul className="flex flex-col gap-2">
-            {state.workItems.slice(0, 6).map((w) => {
-              const thread = w.nodeId
-                ? state.nodes.find((n) => n.id === w.nodeId)
-                : undefined;
-              return (
-                <li key={w.id}>
-                  <button
-                    type="button"
-                    aria-label={`Work ${w.title}, ${w.status}${thread ? `, in chat ${thread.title}` : ""}`}
-                    className="flex w-full items-start gap-2 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-left"
-                    onClick={() => (w.nodeId ? hub.openChat(w.nodeId) : hub.go("chat"))}
-                  >
-                    <WorkStatusChip status={w.status} />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm font-medium text-[var(--text)]">
-                        {w.title}
+    <ReorderableModules
+      group="modules:home"
+      label="Home"
+      className="flex flex-col gap-6"
+      modules={[
+        !cardCleared && {
+          id: "status",
+          label: "Sync status",
+          node: (
+            <section aria-label="Sync status" className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <Sparkles size={18} style={{ color: "var(--accent)" }} />
+                <h2 className="font-display flex-1 text-base font-bold text-[var(--text)]">
+                  Your Muse, organised your way
+                </h2>
+                <button
+                  type="button"
+                  aria-label="Clear this card"
+                  title="Clear this card (bring it back in Settings)"
+                  className="shrink-0 rounded-full border border-[var(--border)] p-1.5 text-[var(--dim)]"
+                  onClick={() => {
+                    setHomeCardCleared(true);
+                    setCardCleared(true);
+                    hub.notice("Cleared — bring it back any time in Settings.");
+                  }}
+                >
+                  <X size={15} />
+                </button>
+              </div>
+              <p className="mt-1 text-sm text-[var(--dim)]">
+                Catalog as of {state.sync.catalogAsOf}
+                {state.sync.lastSyncAt
+                  ? ` · last synced ${timeAgo(state.sync.lastSyncAt)} (${state.sync.lastSyncSource})`
+                  : " · seeded from your spaces on disk, not yet agent-synced"}
+                {state.sync.syncPendingAt
+                  ? ` · sync requested ${timeAgo(state.sync.syncPendingAt)}, waiting on your agent`
+                  : ""}
+                . Folders, pins and archives survive every sync. Long-press
+                any module or item on this page and drag to reorganise it.
+                <br />
+                Chats: {state.sync.linkedChats} linked, {state.sync.peerChats} peer
+                {state.sync.pendingOutbound > 0
+                  ? `, ${state.sync.pendingOutbound} queued to send`
+                  : ""}
+                {state.sync.lastChatSyncAt
+                  ? ` · two-way synced ${timeAgo(state.sync.lastChatSyncAt)}`
+                  : " · two-way sync not run yet"}
+                {state.sync.chatSyncPendingAt ? " · sync in progress…" : ""}.
+              </p>
+            </section>
+          ),
+        },
+        state.workItems.length > 0 && {
+          id: "work",
+          label: "Work",
+          node: (
+            <section aria-label="Tracked work">
+              <SectionTitle title="Work" actionLabel="All work" onAction={() => hub.go("work")} />
+              <ReorderableList
+                group="items:work"
+                label="Work items"
+                items={state.workItems.slice(0, 6)}
+                allItems={state.workItems}
+                getId={(w) => String(w.id)}
+                getLabel={(w) => w.title}
+                newFirst
+                renderItem={(w) => (
+                  <WorkItemCard
+                    work={w}
+                    expanded={expandedWorkId === w.id}
+                    onToggle={() =>
+                      setExpandedWorkId((cur) => (cur === w.id ? null : w.id))
+                    }
+                  />
+                )}
+              />
+              <p className="mt-2 text-[11px] text-[var(--dim)]">
+                Tap a work item to expand it here — details and actions
+                without leaving Home. Long-press to reorganise.
+              </p>
+            </section>
+          ),
+        },
+        {
+          id: "counts",
+          label: "Counts",
+          node: (
+            <section aria-label="Counts">
+              <ReorderableList
+                group="items:home-counts"
+                label="Count tiles"
+                items={countSections}
+                getId={(s) => s.id}
+                getLabel={(s) => s.label}
+                className="grid grid-cols-4 gap-2"
+                renderItem={(s) => {
+                  const count = countFor(s.id);
+                  const Icon = s.icon;
+                  return (
+                    <button
+                      type="button"
+                      aria-label={`Open ${s.label}, ${count} items`}
+                      className="h-full w-full rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-2 py-3 text-left"
+                      onClick={() => hub.go(s.id)}
+                    >
+                      <Icon size={18} style={{ color: "var(--accent)" }} />
+                      <span className="font-display mt-1 block text-xl font-bold text-[var(--text)]">
+                        {count}
                       </span>
-                      {w.detail && (
-                        <span className="block truncate text-xs text-[var(--dim)]">
-                          {w.detail}
-                        </span>
-                      )}
-                      {thread && (
-                        <span className="font-mono2 block text-[10px] text-[var(--dim)]">
-                          in {thread.title} · {timeAgo(w.updatedAt)}
-                        </span>
-                      )}
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-      )}
-
-      <section aria-label="Counts">
-        <div className="grid grid-cols-4 gap-2">
-          {SECTION_META.filter((s) => s.id !== "home").map((s) => {
-            const count =
-              s.id === "organise"
-                ? state.folders.length
-                : s.id === "files"
-                  ? state.sync.filesEntries
-                  : s.id === "feed"
-                  ? state.feedItems.filter((f) => f.state === "new").length
-                  : active.filter(
-                      (n) =>
-                        n.kind ===
-                        ({ chat: "chat", spaces: "space", ideas: "idea", goals: "goal", connectors: "connector", library: "library" } as Record<string, Kind>)[s.id],
-                    ).length;
-            const Icon = s.icon;
-            return (
+                      <span className="text-xs text-[var(--dim)]">{s.label}</span>
+                    </button>
+                  );
+                }}
+              />
+            </section>
+          ),
+        },
+        {
+          id: "folders",
+          label: "Folders",
+          node: (
+            <section aria-label="Folders" className="lg:hidden">
               <button
-                key={s.id}
                 type="button"
-                aria-label={`Open ${s.label}, ${count} items`}
-                className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-2 py-3 text-left"
-                onClick={() => hub.go(s.id)}
+                aria-label="Open folders and organise"
+                className="flex w-full items-center gap-3 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-left"
+                onClick={() => hub.go("organise")}
               >
-                <Icon size={18} style={{ color: "var(--accent)" }} />
-                <span className="font-display mt-1 block text-xl font-bold text-[var(--text)]">
-                  {count}
+                <Folder size={20} style={{ color: "var(--accent)" }} />
+                <span className="flex-1">
+                  <span className="font-display block text-[15px] font-semibold text-[var(--text)]">
+                    Folders
+                  </span>
+                  <span className="text-sm text-[var(--dim)]">
+                    {state.folders.length === 0
+                      ? "None yet — nest spaces, chats, goals, anything."
+                      : `${state.folders.length} folder${state.folders.length === 1 ? "" : "s"}, nested your way.`}
+                  </span>
                 </span>
-                <span className="text-xs text-[var(--dim)]">{s.label}</span>
+                <span className="text-sm font-medium text-[var(--accent)]">Organise</span>
               </button>
-            );
-          })}
-        </div>
-      </section>
-
-      <section aria-label="Folders" className="lg:hidden">
-        <button
-          type="button"
-          aria-label="Open folders and organise"
-          className="flex w-full items-center gap-3 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-left"
-          onClick={() => hub.go("organise")}
-        >
-          <Folder size={20} style={{ color: "var(--accent)" }} />
-          <span className="flex-1">
-            <span className="font-display block text-[15px] font-semibold text-[var(--text)]">
-              Folders
-            </span>
-            <span className="text-sm text-[var(--dim)]">
-              {state.folders.length === 0
-                ? "None yet — nest spaces, chats, goals, anything."
-                : `${state.folders.length} folder${state.folders.length === 1 ? "" : "s"}, nested your way.`}
-            </span>
-          </span>
-          <span className="text-sm font-medium text-[var(--accent)]">Organise</span>
-        </button>
-      </section>
-
-      {pinned.length > 0 && (
-        <section aria-label="Pinned">
-          <SectionTitle title="Pinned" />
-          <TileGrid
-            items={nodeTileItems(pinned)}
-            view="grid"
-            arrange={false}
-            label="Pinned"
-            onReorder={() => {}}
-            onResize={() => {}}
-            renderTile={(t) => <NodeTile node={t.node} w={t.w} h={t.h} view="grid" />}
-          />
-        </section>
-      )}
-
-      {recentChats.length > 0 && (
-        <section aria-label="Recent chats">
-          <SectionTitle title="Recent chats" actionLabel="All chats" onAction={() => hub.go("chat")} />
-          <div className="flex flex-col gap-2">
-            {recentChats.map((n) => (
-              <NodeRow key={n.id} node={n} />
-            ))}
-          </div>
-        </section>
-      )}
-
-      {goals.length > 0 && (
-        <section aria-label="Active goals">
-          <SectionTitle title="Goals" actionLabel="All goals" onAction={() => hub.go("goals")} />
-          <div className="flex flex-col gap-2">
-            {goals.map((n) => (
-              <NodeRow key={n.id} node={n} />
-            ))}
-          </div>
-        </section>
-      )}
-
-      {feed.length > 0 && (
-        <section aria-label="Latest feed">
-          <SectionTitle title="Latest feed" actionLabel="Open feed" onAction={() => hub.go("feed")} />
-          <div className="flex flex-col gap-2">
-            {feed.map((f) => (
-              <FeedRow key={f.id} itemId={f.id} />
-            ))}
-          </div>
-        </section>
-      )}
-    </div>
+            </section>
+          ),
+        },
+        pinned.length > 0 && {
+          id: "pinned",
+          label: "Pinned",
+          node: (
+            <section aria-label="Pinned">
+              <SectionTitle title="Pinned" />
+              <TileGrid
+                items={nodeTileItems(pinned)}
+                view="grid"
+                label="Pinned"
+                onReorder={(ids) =>
+                  tileActions.onReorder(
+                    spliceOrder(
+                      sortNodes(state.nodes, "manual").map((n) => n.id),
+                      ids,
+                    ),
+                  )
+                }
+                onResize={(t, w, h) => tileActions.onResizeNode(t.node, w, h)}
+                renderTile={(t) => <NodeTile node={t.node} w={t.w} h={t.h} view="grid" />}
+              />
+            </section>
+          ),
+        },
+        recentChats.length > 0 && {
+          id: "recent-chats",
+          label: "Recent chats",
+          node: (
+            <section aria-label="Recent chats">
+              <SectionTitle title="Recent chats" actionLabel="All chats" onAction={() => hub.go("chat")} />
+              <NodeRows nodes={recentChats} group="items:home-recent-chats" label="Recent chats" newFirst />
+            </section>
+          ),
+        },
+        goals.length > 0 && {
+          id: "goals",
+          label: "Goals",
+          node: (
+            <section aria-label="Active goals">
+              <SectionTitle title="Goals" actionLabel="All goals" onAction={() => hub.go("goals")} />
+              <NodeRows nodes={goals} group="items:home-goals" label="Goals" newFirst />
+            </section>
+          ),
+        },
+        feed.length > 0 && {
+          id: "feed",
+          label: "Latest feed",
+          node: (
+            <section aria-label="Latest feed">
+              <SectionTitle title="Latest feed" actionLabel="Open feed" onAction={() => hub.go("feed")} />
+              <ReorderableList
+                group="items:home-feed"
+                label="Latest feed items"
+                items={feed}
+                allItems={state.feedItems.filter((f) => f.state === "new")}
+                getId={(f) => String(f.id)}
+                getLabel={(f) => f.title}
+                newFirst
+                renderItem={(f) => <FeedRow itemId={f.id} />}
+              />
+            </section>
+          ),
+        },
+      ]}
+    />
   );
 }
 
@@ -418,105 +449,153 @@ export function KindSection({ kind }: { kind: Kind }) {
   };
   const empty = emptyCopy[kind];
 
+  const archiveOptions = [
+    ["active", "Active"],
+    ["archived", `Archived (${archivedCount})`],
+    ["all", "All incl. archived"],
+  ] as const;
+
   return (
-    <div>
-      <div className="mb-3 flex flex-wrap items-center gap-2">
-        <input
-          aria-label={`Search ${KIND_META[kind].plural}`}
-          placeholder={`Search ${KIND_META[kind].plural.toLowerCase()}…`}
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-          className="min-w-[9rem] flex-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-base text-[var(--text)] outline-none focus:border-[var(--accent)]"
-        />
-        <ViewToggle view={view} onChange={setView} label={KIND_META[kind].plural} />
-        <button
-          type="button"
-          aria-label={selecting ? "Cancel selecting" : `Select ${KIND_META[kind].plural} to file`}
-          className={ghostBtn}
-          onClick={() => {
-            setSelecting((v) => !v);
-            setSelected(new Set());
-          }}
-        >
-          {selecting ? "Cancel" : "Select"}
-        </button>
-        <button
-          type="button"
-          aria-label={`Add ${KIND_META[kind].label}`}
-          className="flex items-center gap-1 rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-[var(--on-accent)]"
-          onClick={() => hub.createIn(kind)}
-        >
-          <Plus size={16} /> Add
-        </button>
-      </div>
-
-      <div className="mb-3 flex flex-wrap items-center gap-1.5">
-        {(STATUS_FILTERS[kind] ?? []).length > 0 && (
-          <span className="flex flex-wrap gap-1.5" role="group" aria-label="Filter by status">
-            {["", ...(STATUS_FILTERS[kind] ?? [])].map((s) => (
-              <button
-                key={s || "all"}
-                type="button"
-                aria-label={s ? `Show ${s} only` : "Show all statuses"}
-                aria-pressed={status === s}
-                className={`rounded-full px-3 py-1 text-xs font-medium ${
-                  status === s
-                    ? "bg-[var(--accent)] text-[var(--on-accent)]"
-                    : "border border-[var(--border)] text-[var(--dim)]"
-                }`}
-                onClick={() => setStatus(s)}
-              >
-                {s === "" ? "All" : s === "unknown" ? "not checked" : s}
-                {s !== "" && ` (${all.filter((n) => n.status === s && !n.archived).length})`}
-              </button>
-            ))}
-          </span>
-        )}
-        <span className="flex gap-1.5" role="group" aria-label="Filter by archived">
-          {(
-            [
-              ["active", "Active"],
-              ["archived", `Archived (${archivedCount})`],
-              ["all", "All incl. archived"],
-            ] as const
-          ).map(([value, label]) => (
-            <button
-              key={value}
-              type="button"
-              aria-label={`Show ${label.toLowerCase()} ${KIND_META[kind].plural.toLowerCase()}`}
-              aria-pressed={archiveFilter === value}
-              className={`flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium ${
-                archiveFilter === value
-                  ? "bg-[var(--text)] text-[var(--bg)]"
-                  : "border border-[var(--border)] text-[var(--dim)]"
-              }`}
-              onClick={() => setArchiveFilter(value)}
-            >
-              {value === "archived" && <Archive size={11} />}
-              {label}
-            </button>
-          ))}
-        </span>
-        <label className="ml-auto flex items-center gap-1.5 text-xs text-[var(--dim)]">
-          Sort
-          <select
-            aria-label={`Sort ${KIND_META[kind].plural}`}
-            value={sort}
-            onChange={(e) => setSort(e.target.value as SortMode)}
-            className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-xs text-[var(--text)]"
-          >
-            <option value="manual">Manual (long-press)</option>
-            <option value="recent">Recent</option>
-            <option value="az">A–Z</option>
-            <option value="status">Status</option>
-          </select>
-        </label>
-      </div>
-
-      {kind === "space" && (
-        <div className="mb-3 flex flex-wrap items-center gap-2 text-xs text-[var(--dim)]">
+    <ReorderableModules
+      group={`modules:kind-${kind}`}
+      label={KIND_META[kind].plural}
+      className="flex flex-col gap-3"
+      modules={[
+        {
+          id: "toolbar",
+          label: "Toolbar",
+          node: (
+            <ReorderableList
+              group={`items:kind-${kind}-toolbar`}
+              label={`${KIND_META[kind].plural} toolbar`}
+              items={["search", "view", "select", "add"]}
+              getId={(id) => id}
+              getLabel={(id) => id}
+              className="flex flex-wrap items-center gap-2"
+              itemClassName="shrink-0"
+              moveButtons={false}
+              renderItem={(id) =>
+                id === "search" ? (
+                  <input
+                    aria-label={`Search ${KIND_META[kind].plural}`}
+                    placeholder={`Search ${KIND_META[kind].plural.toLowerCase()}…`}
+                    value={filter}
+                    onChange={(e) => setFilter(e.target.value)}
+                    className="w-[min(16rem,70vw)] rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-base text-[var(--text)] outline-none focus:border-[var(--accent)]"
+                  />
+                ) : id === "view" ? (
+                  <ViewToggle view={view} onChange={setView} label={KIND_META[kind].plural} />
+                ) : id === "select" ? (
+                  <button
+                    type="button"
+                    aria-label={selecting ? "Cancel selecting" : `Select ${KIND_META[kind].plural} to file`}
+                    className={ghostBtn}
+                    onClick={() => {
+                      setSelecting((v) => !v);
+                      setSelected(new Set());
+                    }}
+                  >
+                    {selecting ? "Cancel" : "Select"}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    aria-label={`Add ${KIND_META[kind].label}`}
+                    className="flex items-center gap-1 rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-[var(--on-accent)]"
+                    onClick={() => hub.createIn(kind)}
+                  >
+                    <Plus size={16} /> Add
+                  </button>
+                )
+              }
+            />
+          ),
+        },
+        {
+          id: "filters",
+          label: "Filters",
+          node: (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(STATUS_FILTERS[kind] ?? []).length > 0 && (
+                <span role="group" aria-label="Filter by status">
+                  <ReorderableList
+                    group={`items:kind-${kind}-status-filters`}
+                    label="Status filters"
+                    items={["", ...(STATUS_FILTERS[kind] ?? [])]}
+                    getId={(s) => s || "all"}
+                    getLabel={(s) => s || "All"}
+                    className="flex flex-wrap gap-1.5"
+                    moveButtons={false}
+                    renderItem={(s) => (
+                      <button
+                        type="button"
+                        aria-label={s ? `Show ${s} only` : "Show all statuses"}
+                        aria-pressed={status === s}
+                        className={`rounded-full px-3 py-1 text-xs font-medium ${
+                          status === s
+                            ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                            : "border border-[var(--border)] text-[var(--dim)]"
+                        }`}
+                        onClick={() => setStatus(s)}
+                      >
+                        {s === "" ? "All" : s === "unknown" ? "not checked" : s}
+                        {s !== "" && ` (${all.filter((n) => n.status === s && !n.archived).length})`}
+                      </button>
+                    )}
+                  />
+                </span>
+              )}
+              <span role="group" aria-label="Filter by archived">
+                <ReorderableList
+                  group={`items:kind-${kind}-archive-filters`}
+                  label="Archive filters"
+                  items={[...archiveOptions]}
+                  getId={([value]) => value}
+                  getLabel={([, label]) => label}
+                  className="flex flex-wrap gap-1.5"
+                  moveButtons={false}
+                  renderItem={([value, label]) => (
+                    <button
+                      type="button"
+                      aria-label={`Show ${label.toLowerCase()} ${KIND_META[kind].plural.toLowerCase()}`}
+                      aria-pressed={archiveFilter === value}
+                      className={`flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium ${
+                        archiveFilter === value
+                          ? "bg-[var(--text)] text-[var(--bg)]"
+                          : "border border-[var(--border)] text-[var(--dim)]"
+                      }`}
+                      onClick={() => setArchiveFilter(value)}
+                    >
+                      {value === "archived" && <Archive size={11} />}
+                      {label}
+                    </button>
+                  )}
+                />
+              </span>
+              <label className="ml-auto flex items-center gap-1.5 text-xs text-[var(--dim)]">
+                Sort
+                <select
+                  aria-label={`Sort ${KIND_META[kind].plural}`}
+                  value={sort}
+                  onChange={(e) => setSort(e.target.value as SortMode)}
+                  className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-xs text-[var(--text)]"
+                >
+                  <option value="manual">Manual (long-press)</option>
+                  <option value="recent">Recent</option>
+                  <option value="az">A–Z</option>
+                  <option value="status">Status</option>
+                </select>
+              </label>
+            </div>
+          ),
+        },
+        kind === "space" && {
+          id: "space-note",
+          label: "Spaces note",
+          node: (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--dim)]">
           <span>
-            Tap a tile to expand its details, then Open — or ▶ opens straight away (Muse surfaces the space in your main chat; tile shows pending → surfaced). Long-press a tile to drag it, long-press an edge or corner to resize. ⓘ details, ⚙ edits.
+            Tap a tile to expand its details, then Open — or ▶ opens straight away (Muse surfaces the space in your main chat; tile shows pending → surfaced). Long-press a tile to drag it, then grab the resize handle at its bottom-right corner and drag to resize. ⓘ details, ⚙ edits.
           </span>
           <button
             type="button"
@@ -530,10 +609,13 @@ export function KindSection({ kind }: { kind: Kind }) {
             </span>
           </button>
         </div>
-      )}
-
-      {selecting && (
-        <div className="mb-3 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3">
+          ),
+        },
+        selecting && {
+          id: "selecting",
+          label: "File selected",
+          node: (
+        <div className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3">
           <p className="mb-2 text-sm text-[var(--dim)]">
             {selected.size} selected — file them into:
           </p>
@@ -552,9 +634,12 @@ export function KindSection({ kind }: { kind: Kind }) {
             </button>
           </div>
         </div>
-      )}
-
-      {visible.length === 0 && empty ? (
+          ),
+        },
+        {
+          id: "content",
+          label: KIND_META[kind].plural,
+          node: visible.length === 0 && empty ? (
         <EmptyState
           title={
             archiveFilter === "archived"
@@ -574,10 +659,15 @@ export function KindSection({ kind }: { kind: Kind }) {
           onAction={filter || status || archiveFilter === "archived" ? undefined : () => hub.createIn(kind)}
         />
       ) : selecting ? (
-        <div className="flex flex-col gap-2">
-          {visible.map((node) => (
+        <ReorderableList
+          group={`items:kind-${kind}-selecting`}
+          label={`Select ${KIND_META[kind].plural}`}
+          items={visible}
+          allItems={all}
+          getId={(node) => String(node.id)}
+          getLabel={(node) => node.title}
+          renderItem={(node) => (
             <label
-              key={node.id}
               className="flex cursor-pointer items-center gap-3 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3 py-3"
             >
               <input
@@ -603,8 +693,8 @@ export function KindSection({ kind }: { kind: Kind }) {
                 </span>
               </span>
             </label>
-          ))}
-        </div>
+          )}
+        />
       ) : (
         <TileGrid
           items={nodeTileItems(visible)}
@@ -619,15 +709,20 @@ export function KindSection({ kind }: { kind: Kind }) {
           onResize={(t, w, h) => tileActions.onResizeNode(t.node, w, h)}
           renderTile={(t) => <NodeTile node={t.node} w={t.w} h={t.h} view={view} />}
         />
-      )}
-
-      {kind === "connector" && (
-        <p className="mt-4 text-xs text-[var(--dim)]">
+      ),
+        },
+        kind === "connector" && {
+          id: "connector-note",
+          label: "Connector status note",
+          node: (
+        <p className="text-xs text-[var(--dim)]">
           Status as of {hub.state.sync.catalogAsOf} unless synced since — ▶ asks your
           agent to verify a connector live, ⚙ corrects it by hand.
         </p>
-      )}
-    </div>
+          ),
+        },
+      ]}
+    />
   );
 }
 
@@ -700,12 +795,30 @@ export function FeedSection() {
     });
 
   return (
-    <div className="flex flex-col gap-5">
+    <>
+    <ReorderableModules
+      group="modules:feed"
+      label="Feed"
+      modules={[
+        {
+          id: "topics",
+          label: "Topics",
+          node: (
       <section aria-label="Feed topics">
         <div className="mb-2 flex items-center justify-between gap-2">
           <h2 className="font-display text-base font-bold text-[var(--text)]">Topics</h2>
-          <div className="flex items-center gap-2">
-            <ViewToggle view={topicView} onChange={setTopicView} label="Feed topics" />
+          <ReorderableList
+            group="items:feed-topic-controls"
+            label="Feed topic controls"
+            items={["view", "refresh", "add"]}
+            getId={(id) => id}
+            getLabel={(id) => id}
+            className="flex items-center gap-2"
+            moveButtons={false}
+            renderItem={(id) =>
+              id === "view" ? (
+                <ViewToggle view={topicView} onChange={setTopicView} label="Feed topics" />
+              ) : id === "refresh" ? (
             <button
               type="button"
               aria-label="Refresh all feed topics"
@@ -717,6 +830,7 @@ export function FeedSection() {
                 <RefreshCw size={14} /> {refreshAll.isPending ? "Refreshing…" : "Refresh all"}
               </span>
             </button>
+              ) : (
             <button
               type="button"
               aria-label="Add feed topic"
@@ -725,7 +839,9 @@ export function FeedSection() {
             >
               <Plus size={16} /> Topic
             </button>
-          </div>
+              )
+            }
+          />
         </div>
         {topics.length === 0 ? (
           <div>
@@ -733,45 +849,57 @@ export function FeedSection() {
               title="No feed topics"
               body="Topics pull live web results into your feed. Add your own, or start from a suggestion:"
             />
-            <div className="mt-3 flex flex-wrap gap-2">
-              {TOPIC_SUGGESTIONS.map((s) => (
-                <button
-                  key={s}
-                  type="button"
-                  aria-label={`Add suggested topic ${s}`}
-                  className={ghostBtn}
-                  disabled={addSuggestion.isPending}
-                  onClick={() => addSuggestion.mutate(s)}
-                >
-                  + {s}
-                </button>
-              ))}
+            <div className="mt-3">
+              <ReorderableList
+                group="items:feed-topic-suggestions"
+                label="Suggested topics"
+                items={TOPIC_SUGGESTIONS}
+                getId={(s) => s}
+                getLabel={(s) => s}
+                className="flex flex-wrap gap-2"
+                moveButtons={false}
+                renderItem={(s) => (
+                  <button
+                    type="button"
+                    aria-label={`Add suggested topic ${s}`}
+                    className={ghostBtn}
+                    disabled={addSuggestion.isPending}
+                    onClick={() => addSuggestion.mutate(s)}
+                  >
+                    + {s}
+                  </button>
+                )}
+              />
             </div>
           </div>
         ) : (
           <div className="flex flex-col gap-2">
-            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter feed by topic">
-              <button
-                type="button"
-                aria-label="Show all topics"
-                aria-pressed={topicFilter === null}
-                className={`rounded-full px-3 py-1 text-xs font-medium ${topicFilter === null ? "bg-[var(--accent)] text-[var(--on-accent)]" : "border border-[var(--border)] text-[var(--dim)]"}`}
-                onClick={() => setTopicFilter(null)}
-              >
-                All topics
-              </button>
-              {topics.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  aria-label={`Show only ${t.title}`}
-                  aria-pressed={topicFilter === t.id}
-                  className={`rounded-full px-3 py-1 text-xs font-medium ${topicFilter === t.id ? "bg-[var(--accent)] text-[var(--on-accent)]" : "border border-[var(--border)] text-[var(--dim)]"}`}
-                  onClick={() => setTopicFilter(t.id)}
-                >
-                  {t.title} ({hub.state.feedItems.filter((f) => f.topicId === t.id && f.state === "new").length} new)
-                </button>
-              ))}
+            <div role="group" aria-label="Filter feed by topic">
+              <ReorderableList
+                group="items:feed-topic-filters"
+                label="Topic filters"
+                items={[
+                  { id: null as number | null, title: "All topics" },
+                  ...topics.map((t) => ({ id: t.id as number | null, title: t.title })),
+                ]}
+                getId={(t) => String(t.id ?? "all")}
+                getLabel={(t) => t.title}
+                className="flex flex-wrap gap-1.5"
+                moveButtons={false}
+                renderItem={(t) => (
+                  <button
+                    type="button"
+                    aria-label={t.id === null ? "Show all topics" : `Show only ${t.title}`}
+                    aria-pressed={topicFilter === t.id}
+                    className={`rounded-full px-3 py-1 text-xs font-medium ${topicFilter === t.id ? "bg-[var(--accent)] text-[var(--on-accent)]" : "border border-[var(--border)] text-[var(--dim)]"}`}
+                    onClick={() => setTopicFilter(t.id)}
+                  >
+                    {t.title}
+                    {t.id !== null &&
+                      ` (${hub.state.feedItems.filter((f) => f.topicId === t.id && f.state === "new").length} new)`}
+                  </button>
+                )}
+              />
             </div>
             <TileGrid
               items={nodeTileItems(sortNodes(topics, "manual"))}
@@ -790,18 +918,33 @@ export function FeedSection() {
             />
             <p className="text-xs text-[var(--dim)]">
               ▶ refreshes a topic, ⓘ shows its query and last refresh, ⚙ edits it.
-              Long-press to drag or resize.
+              Long-press a tile to drag it; drag its bottom-right handle to resize.
             </p>
           </div>
         )}
       </section>
-
+          ),
+        },
+        {
+          id: "items",
+          label: "Feed items",
+          node: (
       <section aria-label="Feed items">
         <div className="mb-2 flex flex-wrap items-center gap-2">
           <h2 className="font-display text-base font-bold text-[var(--text)]">
             {showDismissed ? "Dismissed" : "Latest"} ({items.length})
           </h2>
-          <span className="ml-auto flex items-center gap-2">
+          <span className="ml-auto">
+            <ReorderableList
+              group="items:feed-item-controls"
+              label="Feed item controls"
+              items={["sort", "view"]}
+              getId={(id) => id}
+              getLabel={(id) => id}
+              className="flex items-center gap-2"
+              moveButtons={false}
+              renderItem={(id) =>
+                id === "sort" ? (
             <label className="flex items-center gap-1.5 text-xs text-[var(--dim)]">
               Sort
               <select
@@ -816,7 +959,11 @@ export function FeedSection() {
                 <option value="az">A–Z</option>
               </select>
             </label>
-            <ViewToggle view={itemView} onChange={setItemView} label="Feed items" />
+                ) : (
+                  <ViewToggle view={itemView} onChange={setItemView} label="Feed items" />
+                )
+              }
+            />
           </span>
         </div>
         {items.length === 0 ? (
@@ -859,6 +1006,10 @@ export function FeedSection() {
           {showDismissed ? "Back to latest" : "Show dismissed"}
         </button>
       </section>
+          ),
+        },
+      ]}
+    />
 
       {sheet && (
         <FeedItemSheet
@@ -867,7 +1018,7 @@ export function FeedSection() {
           onClose={() => setSheet(null)}
         />
       )}
-    </div>
+    </>
   );
 }
 
@@ -997,18 +1148,50 @@ function FeedItemSheet({
   const topic = hub.state.nodes.find((n) => n.id === item.topicId);
   return (
     <Sheet title={mode === "info" ? "Feed item" : "Manage feed item"} onClose={onClose}>
-      <div className="flex flex-col gap-3">
+      <ReorderableModules
+        group="modules:feed-sheet"
+        label="Feed item"
+        className="flex flex-col gap-3"
+        modules={[
+          {
+            id: "title",
+            label: "Title",
+            node: (
         <h3 className="font-display text-lg font-bold leading-snug text-[var(--text)]">
           {item.title}
         </h3>
-        <div className="flex flex-wrap gap-1.5">
-          {item.source && <Chip>{item.source}</Chip>}
-          {topic && <Chip>{topic.title}</Chip>}
-          <Chip>{item.publishedAt ?? `fetched ${timeAgo(item.fetchedAt)}`}</Chip>
-          <Chip>{item.state}</Chip>
-        </div>
-        {item.snippet && <p className="text-sm leading-relaxed text-[var(--dim)]">{item.snippet}</p>}
-        {item.url && (
+            ),
+          },
+          {
+            id: "chips",
+            label: "Feed item facts",
+            node: (
+              <ReorderableList
+                group="items:feed-sheet-chips"
+                label="Feed item facts"
+                items={[
+                  ...(item.source ? [item.source] : []),
+                  ...(topic ? [topic.title] : []),
+                  item.publishedAt ?? `fetched ${timeAgo(item.fetchedAt)}`,
+                  item.state,
+                ]}
+                getId={(chip) => chip}
+                getLabel={(chip) => chip}
+                className="flex flex-wrap gap-1.5"
+                moveButtons={false}
+                renderItem={(chip) => <Chip>{chip}</Chip>}
+              />
+            ),
+          },
+          item.snippet && {
+            id: "snippet",
+            label: "Snippet",
+            node: <p className="text-sm leading-relaxed text-[var(--dim)]">{item.snippet}</p>,
+          },
+          item.url && {
+            id: "url",
+            label: "Link",
+            node: (
           <a
             href={item.url}
             target="_blank"
@@ -1018,9 +1201,27 @@ function FeedItemSheet({
           >
             {item.url}
           </a>
-        )}
-        <div className="flex flex-wrap gap-2">
-          {item.url && (
+            ),
+          },
+          {
+            id: "actions",
+            label: "Feed item actions",
+            node: (
+              <ReorderableList
+                group="items:feed-sheet-actions"
+                label="Feed item actions"
+                items={[
+                  ...(item.url ? ["open"] : []),
+                  "save",
+                  "state",
+                ]}
+                allItems={["open", "save", "state"]}
+                getId={(id) => id}
+                getLabel={(id) => id}
+                className="flex flex-wrap gap-2"
+                moveButtons={false}
+                renderItem={(id) =>
+                  id === "open" ? (
             <button
               type="button"
               aria-label={`Play: open ${item.title}`}
@@ -1032,7 +1233,7 @@ function FeedItemSheet({
                 <ExternalLink size={13} />
               </span>
             </button>
-          )}
+                  ) : id === "save" ? (
           <button
             type="button"
             aria-label={`Save "${item.title}" to Library`}
@@ -1044,7 +1245,7 @@ function FeedItemSheet({
               <Bookmark size={14} /> {item.state === "saved" ? "In library" : "Save to Library"}
             </span>
           </button>
-          {item.state === "dismissed" ? (
+                  ) : item.state === "dismissed" ? (
             <button
               type="button"
               aria-label={`Restore "${item.title}"`}
@@ -1069,13 +1270,23 @@ function FeedItemSheet({
                 <X size={14} /> Dismiss
               </span>
             </button>
-          )}
-        </div>
+                  )
+                }
+              />
+            ),
+          },
+          {
+            id: "size",
+            label: "Tile size",
+            node: (
         <p className="text-xs text-[var(--dim)]">
-          Tile size {item.tileW}×{item.tileH} — long-press its edge or corner in the
-          feed to resize, long-press the tile to drag it.
+          Tile size {item.tileW}×{item.tileH} — long-press the tile in the feed,
+          then grab the resize handle at its bottom-right corner and drag.
         </p>
-      </div>
+            ),
+          },
+        ]}
+      />
     </Sheet>
   );
 }
@@ -1112,7 +1323,7 @@ export function OrganiseSection() {
   const folder = hub.state.folders.find((f) => f.id === folderId) ?? null;
   const subfolders = hub.state.folders
     .filter((f) => f.parentId === folderId)
-    .sort((a, b) => a.name.localeCompare(b.name));
+    .sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name));
   const items = hub.state.nodes.filter((n) => !n.archived && n.folderId === folderId);
   const archivedHere = hub.state.nodes.filter((n) => n.archived && n.folderId === folderId);
 
@@ -1130,6 +1341,14 @@ export function OrganiseSection() {
     return [...chain, ...parts];
   }, [hub.state.folders, folder]);
 
+  const reorderSubfolders = useMutation({
+    mutationFn: (ids: number[]) =>
+      api.reorderFolders({ parentId: folderId, ids }),
+    onSuccess: hub.refresh,
+    onError: (e) =>
+      hub.notice(e instanceof Error ? e.message : "Reorder failed."),
+  });
+
   const byKind = useMemo(() => {
     const groups = new Map<Kind, Node[]>();
     for (const n of items) {
@@ -1141,7 +1360,14 @@ export function OrganiseSection() {
   }, [items]);
 
   return (
-    <div className="flex flex-col gap-5">
+    <ReorderableModules
+      group="modules:organise"
+      label="Folders"
+      modules={[
+        {
+          id: "header",
+          label: "Folder header",
+          node: (
       <div>
         <nav aria-label="Folder breadcrumb" className="flex flex-wrap items-center gap-1 text-sm">
           {crumbs.map((c, i) => (
@@ -1160,65 +1386,95 @@ export function OrganiseSection() {
             </span>
           ))}
         </nav>
-        <div className="mt-2 flex flex-wrap gap-2">
-          <button
-            type="button"
-            aria-label={folder ? `New subfolder in ${folder.name}` : "New top-level folder"}
-            className={primaryBtn}
-            onClick={() => hub.createFolderIn(folderId)}
-          >
-            <span className="flex items-center gap-1.5">
-              <FolderPlus size={15} /> New folder
-            </span>
-          </button>
-          {folder && (
-            <button
-              type="button"
-              aria-label={`Edit folder ${folder.name}`}
-              className={ghostBtn}
-              onClick={() => hub.editFolder(folder)}
-            >
-              <span className="flex items-center gap-1.5">
-                <Pencil size={14} /> Rename / move / delete
-              </span>
-            </button>
-          )}
-          <button
-            type="button"
-            aria-label="Add item here"
-            className={ghostBtn}
-            onClick={() => hub.createIn("idea", folderId)}
-          >
-            + Idea here
-          </button>
-          <button
-            type="button"
-            aria-label="New chat here"
-            className={ghostBtn}
-            onClick={() => hub.createIn("chat", folderId)}
-          >
-            + Chat here
-          </button>
-          <span className="ml-auto">
-            <ViewToggle view={view} onChange={setView} label="Folder contents" />
-          </span>
+        <div className="mt-2">
+          <ReorderableList
+            group="items:organise-actions"
+            label="Folder actions"
+            items={["new-folder", ...(folder ? ["edit-folder"] : []), "idea", "chat", "view"]}
+            getId={(id) => id}
+            getLabel={(id) => id}
+            className="flex flex-wrap items-center gap-2"
+            moveButtons={false}
+            renderItem={(id) =>
+              id === "new-folder" ? (
+                <button
+                  type="button"
+                  aria-label={folder ? `New subfolder in ${folder.name}` : "New top-level folder"}
+                  className={primaryBtn}
+                  onClick={() => hub.createFolderIn(folderId)}
+                >
+                  <span className="flex items-center gap-1.5">
+                    <FolderPlus size={15} /> New folder
+                  </span>
+                </button>
+              ) : id === "edit-folder" && folder ? (
+                <button
+                  type="button"
+                  aria-label={`Edit folder ${folder.name}`}
+                  className={ghostBtn}
+                  onClick={() => hub.editFolder(folder)}
+                >
+                  <span className="flex items-center gap-1.5">
+                    <Pencil size={14} /> Rename / move / delete
+                  </span>
+                </button>
+              ) : id === "idea" ? (
+                <button
+                  type="button"
+                  aria-label="Add item here"
+                  className={ghostBtn}
+                  onClick={() => hub.createIn("idea", folderId)}
+                >
+                  + Idea here
+                </button>
+              ) : id === "chat" ? (
+                <button
+                  type="button"
+                  aria-label="New chat here"
+                  className={ghostBtn}
+                  onClick={() => hub.createIn("chat", folderId)}
+                >
+                  + Chat here
+                </button>
+              ) : (
+                <ViewToggle view={view} onChange={setView} label="Folder contents" />
+              )
+            }
+          />
         </div>
       </div>
-
+          ),
+        },
+        {
+          id: "folder-tree",
+          label: "Folder tree",
+          node: (
       <section aria-label="Folder tree" className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-2 lg:hidden">
         <FolderTree compact />
       </section>
-
-      {subfolders.length > 0 && (
+          ),
+        },
+        subfolders.length > 0 && {
+          id: "subfolders",
+          label: "Subfolders",
+          node: (
         <section aria-label="Subfolders">
           <SectionTitle title="Subfolders" />
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-            {subfolders.map((f) => (
+          <ReorderableList
+            group={`items:subfolders-${folderId ?? "root"}`}
+            label="Subfolders"
+            items={subfolders}
+            getId={(f) => String(f.id)}
+            getLabel={(f) => f.name}
+            className="grid grid-cols-2 gap-2 sm:grid-cols-3"
+            onCommitOrder={async (ids) => {
+              await reorderSubfolders.mutateAsync(ids.map(Number));
+            }}
+            renderItem={(f) => (
               <button
-                key={f.id}
                 type="button"
                 aria-label={`Open subfolder ${f.name}`}
-                className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3 py-3 text-left"
+                className="h-full w-full rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3 py-3 text-left"
                 onClick={() => hub.go("organise", f.id)}
               >
                 <Folder size={20} style={{ color: f.color || "var(--accent)" }} />
@@ -1230,19 +1486,26 @@ export function OrganiseSection() {
                   {hub.state.nodes.filter((n) => !n.archived && n.folderId === f.id).length} items
                 </span>
               </button>
-            ))}
-          </div>
+            )}
+          />
         </section>
-      )}
-
-      {items.length === 0 ? (
+          ),
+        },
+        items.length === 0 && {
+          id: "empty",
+          label: "Folder contents",
+          node: (
         <EmptyState
           title={folder ? `Nothing filed in ${folder.name} yet` : "Nothing unfiled"}
           body="File anything here — spaces, chats, ideas, goals, connectors, library entries, feed topics. Open an item and pick this folder, or use Select in any list to file in bulk."
         />
-      ) : (
-        byKind.map(([kind, nodes]) => (
-          <section key={kind} aria-label={KIND_META[kind].plural}>
+          ),
+        },
+        ...byKind.map(([kind, nodes]) => ({
+          id: `kind-${kind}`,
+          label: KIND_META[kind].plural,
+          node: (
+          <section aria-label={KIND_META[kind].plural}>
             <SectionTitle title={`${KIND_META[kind].plural} (${nodes.length})`} />
             <TileGrid
               items={nodeTileItems(sortNodes(nodes, "manual"))}
@@ -1262,16 +1525,1139 @@ export function OrganiseSection() {
               )}
             />
           </section>
-        ))
-      )}
-
-      {archivedHere.length > 0 && (
+          ),
+        })),
+        archivedHere.length > 0 && {
+          id: "archived-note",
+          label: "Archived note",
+          node: (
         <p className="text-xs text-[var(--dim)]">
           {archivedHere.length} archived item{archivedHere.length === 1 ? "" : "s"} also filed
           here — show archived in their section to reach them.{" "}
           <Chip>{folderPath(hub.state.folders, folderId)}</Chip>
         </p>
-      )}
-    </div>
+          ),
+        },
+      ]}
+    />
+  );
+}
+
+// ------------------------------------------- Muse drawer destinations
+//
+// The side drawer replicates the Muse app's drawer. Main Chat, Muse
+// Network, Channels and Side Chats are views over the same chat nodes
+// the hub already syncs — classified by link/peer/channel metadata —
+// plus the real actions behind them (main-chat handoff, peer threads,
+// two-way sync). Nothing here invents a destination the Space cannot
+// actually reach: where Muse keeps the real thing in the app (the
+// main chat itself, account settings), the view says so and offers
+// the agent-mediated route that does exist.
+
+function useSyncChats() {
+  const hub = useHub();
+  return useMutation({
+    mutationFn: () => api.requestTwoWaySync({}),
+    onSuccess: (r) => {
+      hub.notice(
+        r.ok
+          ? `Syncing ${r.threads} linked/peer thread${r.threads === 1 ? "" : "s"} both ways${r.queued ? ` — ${r.queued} queued message${r.queued === 1 ? "" : "s"} to deliver` : ""}.`
+          : `Sync couldn't start: ${r.error ?? "unknown error"}`,
+      );
+      hub.refresh();
+    },
+    onError: (e) => hub.notice(e instanceof Error ? e.message : "Sync failed."),
+  });
+}
+
+function useRequestSync() {
+  const hub = useHub();
+  return useMutation({
+    mutationFn: () => api.requestSync({}),
+    onSuccess: (r) => {
+      hub.notice(
+        r.ok
+          ? "Sync requested — your agent is inventorying Muse and will push spaces, chats, goals, connectors and library in."
+          : `Sync couldn't start: ${r.error ?? "unknown error"}`,
+      );
+      hub.refresh();
+    },
+    onError: (e) => hub.notice(e instanceof Error ? e.message : "Sync failed."),
+  });
+}
+
+/** Node rows as a long-press-reorganisable list (stored layout order;
+ *  tile grids keep their own manual sort). */
+export function NodeRows({
+  nodes,
+  group,
+  label,
+  newFirst = false,
+  allNodes,
+}: {
+  nodes: Node[];
+  group: string;
+  label: string;
+  newFirst?: boolean;
+  allNodes?: Node[];
+}) {
+  return (
+    <ReorderableList
+      group={group}
+      label={label}
+      items={nodes}
+      allItems={allNodes ?? nodes}
+      getId={(n) => String(n.id)}
+      getLabel={(n) => n.title}
+      newFirst={newFirst}
+      renderItem={(n) => <NodeRow node={n} />}
+    />
+  );
+}
+
+export function MainChatSection() {
+  const hub = useHub();
+  const [expandedWorkId, setExpandedWorkId] = useState<number | null>(null);
+  const [text, setText] = useState("");
+  const [error, setError] = useState("");
+  const syncChats = useSyncChats();
+  const handoff = useMutation({
+    mutationFn: (value: string) =>
+      api.handoffToMainChat({
+        text: value,
+        title: value.split("\n")[0]?.slice(0, 90) || "Main chat handoff",
+      }),
+    onSuccess: (r) => {
+      if (r.ok) {
+        setText("");
+        setError("");
+        hub.notice(
+          "Handoff tracked — Gang will post it in your main chat and report posted/blocked here with evidence.",
+        );
+      } else {
+        setError(`Handoff couldn't start: ${r.error ?? "unknown error"}`);
+      }
+      hub.refresh();
+    },
+    onError: (e) =>
+      setError(e instanceof Error ? e.message : "Handoff failed."),
+  });
+
+  const mainNode = hub.state.nodes.find((n) => !n.archived && isMainChat(n));
+  const handoffs = hub.state.workItems.filter(
+    (w) => w.source === "handoff" || w.tags.includes("main-chat"),
+  );
+
+  return (
+    <ReorderableModules
+      group="modules:main-chat"
+      label="Main Chat"
+      modules={[
+        {
+          id: "handoff",
+          label: "Main chat handoff",
+          node: (
+      <section
+        aria-label="Main chat handoff"
+        className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4"
+      >
+        <div className="flex items-center gap-2">
+          <MessageCircle size={18} style={{ color: "var(--accent)" }} />
+          <h2 className="font-display text-base font-bold text-[var(--text)]">
+            Talk to Gang in your main chat
+          </h2>
+        </div>
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          A Space can't open or post into the Muse main chat directly — that's
+          a platform act. Write the instruction here and Gang relays it into
+          the main chat as a tracked handoff: it only counts as posted with
+          delivery evidence, and blocked/failed states stay visible below
+          with the exact text ready to copy.
+        </p>
+        {mainNode && (
+          <div className="mt-3">
+            <p className="mb-1 text-xs text-[var(--dim)]">
+              Synced main conversation — open it here, or hand off below to
+              post into the live main chat.
+            </p>
+            <NodeRow node={mainNode} />
+          </div>
+        )}
+        <form
+          className="mt-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!text.trim()) {
+              setError("Write the instruction for the main chat first.");
+              return;
+            }
+            handoff.mutate(text.trim());
+          }}
+        >
+          <label className="sr-only" htmlFor="main-chat-handoff-text">
+            Instruction for the main chat
+          </label>
+          <textarea
+            id="main-chat-handoff-text"
+            {...FIELDS.handoffToMainChat.text}
+            aria-label="Instruction for the main chat"
+            placeholder="Instruction for Gang in the main chat…"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            rows={4}
+            className="w-full resize-y rounded-2xl border border-[var(--border)] bg-[var(--raised)] px-4 py-3 text-base text-[var(--text)] outline-none focus:border-[var(--accent)]"
+          />
+          {error && (
+            <p role="alert" className="mt-1 text-sm" style={{ color: "var(--danger)" }}>
+              {error}
+            </p>
+          )}
+          <div className="mt-2">
+            <ReorderableList
+              group="items:main-chat-actions"
+              label="Main chat actions"
+              items={["send", "sync", "side-chats"]}
+              getId={(id) => id}
+              getLabel={(id) => id}
+              className="flex flex-wrap gap-2"
+              moveButtons={false}
+              renderItem={(id) =>
+                id === "send" ? (
+            <button
+              type="submit"
+              aria-label="Hand off this instruction to Gang for the Muse main chat"
+              className={primaryBtn}
+              disabled={handoff.isPending}
+            >
+              <span className="flex items-center gap-1.5">
+                <CornerUpRight size={15} />
+                {handoff.isPending ? "Handing off…" : "Send to main chat"}
+              </span>
+            </button>
+                ) : id === "sync" ? (
+            <button
+              type="button"
+              aria-label="Sync all linked and peer chats both ways"
+              className={ghostBtn}
+              disabled={syncChats.isPending}
+              onClick={() => syncChats.mutate()}
+            >
+              <span className="flex items-center gap-1.5">
+                <RefreshCw size={14} /> {syncChats.isPending ? "Syncing…" : "Sync chats"}
+              </span>
+            </button>
+                ) : (
+            <button
+              type="button"
+              aria-label="Open Side Chats"
+              className={ghostBtn}
+              onClick={() => hub.go("side-chats")}
+            >
+              Side Chats
+            </button>
+                )
+              }
+            />
+          </div>
+        </form>
+      </section>
+          ),
+        },
+        {
+          id: "handoffs",
+          label: "Handoffs",
+          node: (
+      <section aria-label="Main chat handoffs">
+        <SectionTitle title={`Handoffs (${handoffs.length})`} />
+        {handoffs.length === 0 ? (
+          <p className="text-sm text-[var(--dim)]">
+            No handoffs yet. Each one you send is tracked here until Gang
+            reports it posted, blocked or failed.
+          </p>
+        ) : (
+          <ReorderableList
+            group="items:main-chat-handoffs"
+            label="Main chat handoffs"
+            items={handoffs}
+            getId={(w) => String(w.id)}
+            getLabel={(w) => w.title}
+            newFirst
+            renderItem={(w) => (
+              <WorkItemCard
+                work={w}
+                expanded={expandedWorkId === w.id}
+                onToggle={() =>
+                  setExpandedWorkId((cur) => (cur === w.id ? null : w.id))
+                }
+              />
+            )}
+          />
+        )}
+      </section>
+          ),
+        },
+      ]}
+    />
+  );
+}
+
+export function NetworkSection() {
+  const hub = useHub();
+  const [peerName, setPeerName] = useState("");
+  const [peerError, setPeerError] = useState("");
+  const syncChats = useSyncChats();
+  const startPeer = useMutation({
+    mutationFn: (peer: string) => api.startPeerChat({ peer, label: peer }),
+    onSuccess: (r) => {
+      setPeerName("");
+      setPeerError("");
+      hub.refresh();
+      hub.openChat(r.chatId);
+    },
+    onError: (e) =>
+      setPeerError(e instanceof Error ? e.message : "Couldn't open peer thread."),
+  });
+
+  const peers = hub.state.nodes.filter(
+    (n) => n.kind === "chat" && !n.archived && peerOf(n),
+  );
+  const sharedSpaces = hub.state.nodes.filter(
+    (n) =>
+      n.kind === "space" &&
+      !n.archived &&
+      metaStr(n, "host") &&
+      metaStr(n, "host") !== "Dayne",
+  );
+
+  return (
+    <ReorderableModules
+      group="modules:network"
+      label="Muse Network"
+      modules={[
+        {
+          id: "message",
+          label: "Message another Muse",
+          node: (
+      <section
+        aria-label="Message another Muse"
+        className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4"
+      >
+        <div className="flex items-center gap-2">
+          <Users size={18} style={{ color: "var(--teal)" }} />
+          <h2 className="font-display text-base font-bold text-[var(--text)]">
+            Your Muse network
+          </h2>
+        </div>
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          {peers.length} peer thread{peers.length === 1 ? "" : "s"}
+          {sharedSpaces.length > 0
+            ? ` · ${sharedSpaces.length} shared space${sharedSpaces.length === 1 ? "" : "s"}`
+            : ""}
+          {hub.state.sync.pendingOutbound > 0
+            ? ` · ${hub.state.sync.pendingOutbound} queued to send`
+            : ""}
+          . Messages queue here and your agent delivers them over your Muse
+          network connection, confirming per message; replies land in the
+          thread on sync.
+        </p>
+        <form
+          className="mt-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!peerName.trim()) {
+              setPeerError("Name the Muse or person first — e.g. Nyx.");
+              return;
+            }
+            startPeer.mutate(peerName.trim());
+          }}
+        >
+          <ReorderableList
+            group="items:network-actions"
+            label="Network actions"
+            items={["name", "nyx", "open", "sync"]}
+            getId={(id) => id}
+            getLabel={(id) => id}
+            className="flex flex-wrap items-center gap-2"
+            moveButtons={false}
+            renderItem={(id) =>
+              id === "name" ? (
+          <input
+            {...FIELDS.startPeerChat.peer}
+            aria-label="Name of the Muse or person to message"
+            placeholder="Who? e.g. Nyx (Gem Quota's Muse)"
+            value={peerName}
+            onChange={(e) => setPeerName(e.target.value)}
+            className="w-[min(18rem,75vw)] rounded-full border border-[var(--border)] bg-[var(--raised)] px-4 py-2 text-base text-[var(--text)] outline-none focus:border-[var(--accent)]"
+          />
+              ) : id === "nyx" ? (
+          <button
+            type="button"
+            aria-label="Message Nyx, Gem Quota's Muse"
+            className={ghostBtn}
+            disabled={startPeer.isPending}
+            onClick={() => startPeer.mutate("Nyx (Gem Quota)")}
+          >
+            Nyx · Gem Quota
+          </button>
+              ) : id === "open" ? (
+          <button
+            type="submit"
+            aria-label="Open peer thread"
+            className={primaryBtn}
+            disabled={startPeer.isPending}
+          >
+            {startPeer.isPending ? "Opening…" : "Open thread"}
+          </button>
+              ) : (
+          <button
+            type="button"
+            aria-label="Sync all linked and peer chats both ways"
+            className={ghostBtn}
+            disabled={syncChats.isPending}
+            onClick={() => syncChats.mutate()}
+          >
+            <span className="flex items-center gap-1.5">
+              <RefreshCw size={14} /> {syncChats.isPending ? "Syncing…" : "Sync chats"}
+            </span>
+          </button>
+              )
+            }
+          />
+          {peerError && (
+            <p role="alert" className="w-full text-sm" style={{ color: "var(--danger)" }}>
+              {peerError}
+            </p>
+          )}
+        </form>
+      </section>
+          ),
+        },
+        {
+          id: "peers",
+          label: "Peer threads",
+          node: (
+      <section aria-label="Peer threads">
+        <SectionTitle title={`Peer threads (${peers.length})`} />
+        {peers.length === 0 ? (
+          <EmptyState
+            title="No peer threads yet"
+            body="Message another Muse above — the thread opens here, and your agent bridges delivery both ways."
+          />
+        ) : (
+          <NodeRows nodes={peers} group="items:network-peers" label="Peer threads" newFirst />
+        )}
+      </section>
+          ),
+        },
+        sharedSpaces.length > 0 && {
+          id: "shared-spaces",
+          label: "Shared spaces",
+          node: (
+        <section aria-label="Shared spaces">
+          <SectionTitle
+            title={`Shared spaces (${sharedSpaces.length})`}
+            actionLabel="All spaces"
+            onAction={() => hub.go("spaces")}
+          />
+          <p className="mb-2 text-xs text-[var(--dim)]">
+            Spaces living on someone else's side — identity is host + space
+            id, since slugs repeat across hosts.
+          </p>
+          <NodeRows nodes={sharedSpaces} group="items:network-shared-spaces" label="Shared spaces" />
+        </section>
+          ),
+        },
+      ]}
+    />
+  );
+}
+
+export function SideChatsSection() {
+  const hub = useHub();
+  const syncChats = useSyncChats();
+  const chats = hub.state.nodes.filter(
+    (n) =>
+      n.kind === "chat" &&
+      !n.archived &&
+      !peerOf(n) &&
+      !isChannelChat(n) &&
+      !isMainChat(n),
+  );
+  const linked = chats.filter((n) => isLinkedChat(n));
+  const local = chats.filter((n) => !isLinkedChat(n));
+
+  return (
+    <ReorderableModules
+      group="modules:side-chats"
+      label="Side Chats"
+      modules={[
+        {
+          id: "summary",
+          label: "Summary",
+          node: (
+      <div className="flex flex-col gap-2">
+        <p className="text-sm text-[var(--dim)]">
+          {linked.length} linked to real Muse chats · {local.length}{" "}
+          local-only
+          {hub.state.sync.lastChatSyncAt
+            ? ` · two-way synced ${timeAgo(hub.state.sync.lastChatSyncAt)}`
+            : " · two-way sync not run yet"}
+          . Peer threads live in Muse Network; channel chats in Channels;
+          the main conversation in Main Chat.
+        </p>
+        <ReorderableList
+          group="items:side-chats-actions"
+          label="Side chat actions"
+          items={["sync", "new"]}
+          getId={(id) => id}
+          getLabel={(id) => id}
+          className="flex flex-wrap gap-2"
+          moveButtons={false}
+          renderItem={(id) =>
+            id === "sync" ? (
+          <button
+            type="button"
+            aria-label="Sync all linked and peer chats both ways"
+            className={ghostBtn}
+            disabled={syncChats.isPending}
+            onClick={() => syncChats.mutate()}
+          >
+            <span className="flex items-center gap-1.5">
+              <RefreshCw size={14} /> {syncChats.isPending ? "Syncing…" : "Sync chats"}
+            </span>
+          </button>
+            ) : (
+          <button
+            type="button"
+            aria-label="New chat"
+            className="flex items-center gap-1 rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-[var(--on-accent)]"
+            onClick={() => hub.createIn("chat")}
+          >
+            <Plus size={16} /> New chat
+          </button>
+            )
+          }
+        />
+      </div>
+          ),
+        },
+        {
+          id: "linked",
+          label: "Linked",
+          node: (
+      <section aria-label="Linked side chats">
+        <SectionTitle title={`Linked (${linked.length})`} />
+        {linked.length === 0 ? (
+          <p className="text-sm text-[var(--dim)]">
+            None linked yet — Sync from Muse pulls your real chat list in, or
+            open a local chat and tap Link to attach a real side chat.
+          </p>
+        ) : (
+          <NodeRows nodes={linked} group="items:side-chats-linked" label="Linked side chats" newFirst />
+        )}
+      </section>
+          ),
+        },
+        {
+          id: "local",
+          label: "Local-only",
+          node: (
+      <section aria-label="Local-only chats">
+        <SectionTitle title={`Local-only (${local.length})`} />
+        {local.length === 0 ? (
+          <p className="text-sm text-[var(--dim)]">
+            Every chat here is linked. New chats start local-only until you
+            link them.
+          </p>
+        ) : (
+          <>
+            <p className="mb-2 flex items-center gap-1.5 text-xs text-[var(--dim)]">
+              <Link2 size={13} /> Started in this hub. Open one and tap Link
+              to turn on two-way “Send to Muse”.
+            </p>
+            <NodeRows nodes={local} group="items:side-chats-local" label="Local-only chats" newFirst />
+          </>
+        )}
+      </section>
+          ),
+        },
+      ]}
+    />
+  );
+}
+
+const CHANNEL_CONNECTOR_KEYS = new Set([
+  "whatsapp",
+  "messenger",
+  "facebook",
+  "instagram",
+  "threads",
+]);
+
+export function ChannelsSection() {
+  const hub = useHub();
+  const requestSync = useRequestSync();
+  const channelChats = hub.state.nodes.filter(
+    (n) => n.kind === "chat" && !n.archived && isChannelChat(n),
+  );
+  const connectors = hub.state.nodes.filter(
+    (n) =>
+      n.kind === "connector" &&
+      !n.archived &&
+      CHANNEL_CONNECTOR_KEYS.has((n.externalKey ?? "").toLowerCase()),
+  );
+
+  return (
+    <ReorderableModules
+      group="modules:channels"
+      label="Channels"
+      modules={[
+        {
+          id: "channel-chats",
+          label: "Channel chats",
+          node: (
+      <section aria-label="Channel chats">
+        <SectionTitle title={`Channel chats (${channelChats.length})`} />
+        {channelChats.length === 0 ? (
+          <EmptyState
+            title="No channel chats synced yet"
+            body="Chats Muse holds on external messaging channels land here once a sync inventories them as channel chats. Until then, the messaging connectors below are the reachable route — ▶ asks your agent to verify one live."
+            actionLabel={requestSync.isPending ? "Syncing…" : "Sync from Muse"}
+            onAction={() => requestSync.mutate()}
+          />
+        ) : (
+          <ReorderableList
+            group="items:channel-chats"
+            label="Channel chats"
+            items={channelChats}
+            getId={(n) => String(n.id)}
+            getLabel={(n) => n.title}
+            newFirst
+            renderItem={(n) => (
+              <div>
+                <p className="mb-1 flex items-center gap-1 text-xs text-[var(--dim)]">
+                  <Hash size={12} /> {channelLabelOf(n)}
+                </p>
+                <NodeRow node={n} />
+              </div>
+            )}
+          />
+        )}
+      </section>
+          ),
+        },
+        {
+          id: "connectors",
+          label: "Messaging connectors",
+          node: (
+      <section aria-label="Messaging connectors">
+        <SectionTitle
+          title={`Messaging connectors (${connectors.length})`}
+          actionLabel="All connectors"
+          onAction={() => hub.go("connectors")}
+        />
+        <p className="mb-2 text-xs text-[var(--dim)]">
+          Status as of {hub.state.sync.catalogAsOf} unless synced since — ▶
+          asks your agent to verify a connector live, ⚙ corrects it by hand.
+        </p>
+        {connectors.length === 0 ? (
+          <p className="text-sm text-[var(--dim)]">
+            No messaging connectors in the catalog yet — Sync from Muse
+            inventories them.
+          </p>
+        ) : (
+          <NodeRows nodes={connectors} group="items:channel-connectors" label="Messaging connectors" />
+        )}
+      </section>
+          ),
+        },
+      ]}
+    />
+  );
+}
+
+export function WorkSection() {
+  const hub = useHub();
+  const [expandedWorkId, setExpandedWorkId] = useState<number | null>(null);
+  const [filter, setFilter] = useState<"all" | "active" | "blocked" | "finished">(
+    "all",
+  );
+  const clear = useMutation({
+    mutationFn: () => api.clearFinishedWork({}),
+    onSuccess: (r) => {
+      hub.notice(
+        `Cleared ${r.cleared} finished work item${r.cleared === 1 ? "" : "s"}. Active work is never cleared.`,
+      );
+      hub.refresh();
+    },
+    onError: (e) => hub.notice(e instanceof Error ? e.message : "Clear failed."),
+  });
+
+  const finished = ["done", "failed", "denied", "cancelled"];
+  const items = hub.state.workItems.filter((w) =>
+    filter === "all"
+      ? true
+      : filter === "active"
+        ? ["queued", "working", "proposed", "accepted"].includes(w.status)
+        : filter === "blocked"
+          ? w.status === "blocked"
+          : finished.includes(w.status),
+  );
+  const finishedCount = hub.state.workItems.filter((w) =>
+    finished.includes(w.status),
+  ).length;
+
+  const filterOptions = [
+    ["all", "All"],
+    ["active", "Active"],
+    ["blocked", "Blocked"],
+    ["finished", "Finished"],
+  ] as const;
+
+  return (
+    <ReorderableModules
+      group="modules:work"
+      label="Work"
+      className="flex flex-col gap-4"
+      modules={[
+        {
+          id: "filters",
+          label: "Work filters",
+          node: (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span role="group" aria-label="Filter work by state">
+                <ReorderableList
+                  group="items:work-filters"
+                  label="Work filters"
+                  items={[...filterOptions]}
+                  getId={([value]) => value}
+                  getLabel={([, label]) => label}
+                  className="flex flex-wrap gap-1.5"
+                  moveButtons={false}
+                  renderItem={([value, label]) => (
+                    <button
+                      type="button"
+                      aria-label={`Show ${label.toLowerCase()} work`}
+                      aria-pressed={filter === value}
+                      className={`rounded-full px-3 py-1 text-xs font-medium ${
+                        filter === value
+                          ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                          : "border border-[var(--border)] text-[var(--dim)]"
+                      }`}
+                      onClick={() => setFilter(value)}
+                    >
+                      {label}
+                    </button>
+                  )}
+                />
+              </span>
+              <button
+                type="button"
+                aria-label="Clear finished work everywhere"
+                className={`${ghostBtn} ml-auto`}
+                disabled={clear.isPending || finishedCount === 0}
+                onClick={() => clear.mutate()}
+              >
+                <span className="flex items-center gap-1.5">
+                  <Trash2 size={14} /> Clear finished ({finishedCount})
+                </span>
+              </button>
+            </div>
+          ),
+        },
+        {
+          id: "items",
+          label: "Work items",
+          node:
+            items.length === 0 ? (
+              <EmptyState
+                title="No work here"
+                body="Agent tasks, space edits, syncs, handoffs and accepted proposals are tracked here with reported status and evidence — acceptance alone never counts as done."
+              />
+            ) : (
+              <>
+                <ReorderableList
+                  group="items:work"
+                  label="Work items"
+                  items={items}
+                  allItems={hub.state.workItems}
+                  getId={(w) => String(w.id)}
+                  getLabel={(w) => w.title}
+                  newFirst
+                  renderItem={(w) => (
+                    <WorkItemCard
+                      work={w}
+                      expanded={expandedWorkId === w.id}
+                      onToggle={() =>
+                        setExpandedWorkId((cur) => (cur === w.id ? null : w.id))
+                      }
+                    />
+                  )}
+                />
+                <p className="mt-2 text-[11px] text-[var(--dim)]">
+                  Tap a work item to expand it here. Long-press to
+                  reorganise — the order is shared with Home.
+                </p>
+              </>
+            ),
+        },
+      ]}
+    />
+  );
+}
+
+export function SettingsSection() {
+  const hub = useHub();
+  const requestSync = useRequestSync();
+  const syncChats = useSyncChats();
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [cardCleared, setCardCleared] = useState(homeCardCleared);
+  const scan = useMutation({
+    mutationFn: () => api.refreshInventory({}),
+    onSuccess: (r) => {
+      hub.notice(r.note);
+      hub.refresh();
+    },
+    onError: (e) => hub.notice(e instanceof Error ? e.message : "Scan failed."),
+  });
+  const filesRefresh = useMutation({
+    mutationFn: () => api.requestFilesRefresh({}),
+    onSuccess: (r) => {
+      hub.notice(
+        r.ok
+          ? "Files refresh requested — your agent is re-scanning and will push a fresh snapshot. The current one stays until it lands whole."
+          : `Files refresh couldn't start: ${r.error ?? "unknown error"}`,
+      );
+      hub.refresh();
+    },
+    onError: (e) =>
+      hub.notice(e instanceof Error ? e.message : "Files refresh failed."),
+  });
+  const clear = useMutation({
+    mutationFn: () => api.clearFinishedWork({}),
+    onSuccess: (r) => {
+      hub.notice(
+        `Cleared ${r.cleared} finished work item${r.cleared === 1 ? "" : "s"}.`,
+      );
+      hub.refresh();
+    },
+    onError: (e) => hub.notice(e instanceof Error ? e.message : "Clear failed."),
+  });
+  const resetLayout = useMutation({
+    mutationFn: () => api.clearLayoutOrders({}),
+    onSuccess: (r) => {
+      hub.notice(
+        r.cleared > 0
+          ? "Layout reset — every module and list is back in its built-in order."
+          : "Layout is already in its built-in order.",
+      );
+      hub.refresh();
+    },
+    onError: (e) =>
+      hub.notice(e instanceof Error ? e.message : "Layout reset failed."),
+  });
+
+  const { state } = hub;
+  const counts: Array<{ label: string; value: number; go: () => void }> = [
+    {
+      label: "Spaces",
+      value: state.nodes.filter((n) => n.kind === "space" && !n.archived).length,
+      go: () => hub.go("spaces"),
+    },
+    {
+      label: "Chats",
+      value: state.nodes.filter((n) => n.kind === "chat" && !n.archived).length,
+      go: () => hub.go("chat"),
+    },
+    {
+      label: "Connectors",
+      value: state.nodes.filter((n) => n.kind === "connector" && !n.archived).length,
+      go: () => hub.go("connectors"),
+    },
+    {
+      label: "Library",
+      value: state.nodes.filter((n) => n.kind === "library" && !n.archived).length,
+      go: () => hub.go("library"),
+    },
+    {
+      label: "Files entries",
+      value: state.sync.filesEntries,
+      go: () => hub.go("files"),
+    },
+    {
+      label: "Folders",
+      value: state.folders.length,
+      go: () => hub.go("organise"),
+    },
+  ];
+
+  return (
+    <ReorderableModules
+      group="modules:settings"
+      label="Settings"
+      modules={[
+        {
+          id: "sync-data",
+          label: "Sync & data",
+          node: (
+      <section
+        aria-label="Sync and data"
+        className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4"
+      >
+        <h2 className="font-display text-base font-bold text-[var(--text)]">
+          Sync &amp; data
+        </h2>
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          Catalog as of {state.sync.catalogAsOf}
+          {state.sync.lastSyncAt
+            ? ` · last synced ${timeAgo(state.sync.lastSyncAt)} (${state.sync.lastSyncSource})`
+            : " · not yet agent-synced"}
+          {state.sync.syncPendingAt
+            ? ` · sync requested ${timeAgo(state.sync.syncPendingAt)}, waiting on your agent`
+            : ""}
+          .
+          <br />
+          Chats: {state.sync.linkedChats} linked, {state.sync.peerChats} peer
+          {state.sync.pendingOutbound > 0
+            ? `, ${state.sync.pendingOutbound} queued to send`
+            : ""}
+          {state.sync.lastChatSyncAt
+            ? ` · two-way synced ${timeAgo(state.sync.lastChatSyncAt)}`
+            : " · two-way sync not run yet"}
+          {state.sync.chatSyncPendingAt ? " · sync in progress…" : ""}.
+          <br />
+          Files snapshot: {state.sync.filesEntries} entries
+          {state.sync.filesAsOf ? ` as of ${state.sync.filesAsOf.slice(0, 10)}` : ""}.
+          Folders, pins and archives survive every sync.
+          <br />
+          Sync from Muse and the disk scan also run automatically — sync
+          when the catalog is over a day old (checked on open, plus a daily
+          schedule), disk scan daily. The buttons below run them now.
+        </p>
+        <div className="mt-3">
+          <ReorderableList
+            group="items:settings-sync-actions"
+            label="Sync actions"
+            items={["sync", "sync-chats", "disk-scan", "refresh-files", "clear-work"]}
+            getId={(id) => id}
+            getLabel={(id) => id}
+            className="flex flex-wrap gap-2"
+            moveButtons={false}
+            renderItem={(id) =>
+              id === "sync" ? (
+          <button
+            type="button"
+            aria-label="Sync from Muse: agent inventories spaces, chats, goals, connectors and library"
+            className={primaryBtn}
+            disabled={requestSync.isPending}
+            onClick={() => requestSync.mutate()}
+          >
+            <span className="flex items-center gap-1.5">
+              <RefreshCw size={15} /> {requestSync.isPending ? "Requesting…" : "Sync from Muse"}
+            </span>
+          </button>
+              ) : id === "sync-chats" ? (
+          <button
+            type="button"
+            aria-label="Sync all linked and peer chats both ways"
+            className={ghostBtn}
+            disabled={syncChats.isPending}
+            onClick={() => syncChats.mutate()}
+          >
+            {syncChats.isPending ? "Syncing chats…" : "Sync chats"}
+          </button>
+              ) : id === "disk-scan" ? (
+          <button
+            type="button"
+            aria-label="Try live disk scan of sibling spaces"
+            className={ghostBtn}
+            disabled={scan.isPending}
+            onClick={() => scan.mutate()}
+          >
+            <span className="flex items-center gap-1.5">
+              <HardDriveDownload size={15} /> {scan.isPending ? "Scanning…" : "Disk scan"}
+            </span>
+          </button>
+              ) : id === "refresh-files" ? (
+          <button
+            type="button"
+            aria-label="Refresh the Files snapshot"
+            className={ghostBtn}
+            disabled={filesRefresh.isPending}
+            onClick={() => filesRefresh.mutate()}
+          >
+            {filesRefresh.isPending ? "Requesting…" : "Refresh files"}
+          </button>
+              ) : (
+          <button
+            type="button"
+            aria-label="Clear finished work everywhere"
+            className={ghostBtn}
+            disabled={clear.isPending}
+            onClick={() => clear.mutate()}
+          >
+            Clear finished work
+          </button>
+              )
+            }
+          />
+        </div>
+      </section>
+          ),
+        },
+        {
+          id: "contents",
+          label: "In this hub",
+          node: (
+      <section aria-label="Hub contents">
+        <SectionTitle title="In this hub" />
+        <ReorderableList
+          group="items:settings-counts"
+          label="Hub contents"
+          items={counts}
+          getId={(c) => c.label}
+          getLabel={(c) => c.label}
+          className="grid grid-cols-3 gap-2"
+          renderItem={(c) => (
+            <button
+              type="button"
+              aria-label={`Open ${c.label}, ${c.value} items`}
+              className="h-full w-full rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3 py-3 text-left"
+              onClick={c.go}
+            >
+              <span className="font-display block text-xl font-bold text-[var(--text)]">
+                {c.value}
+              </span>
+              <span className="text-xs text-[var(--dim)]">{c.label}</span>
+            </button>
+          )}
+        />
+      </section>
+          ),
+        },
+        {
+          id: "device",
+          label: "This device",
+          node: (
+
+      <section
+        aria-label="This device"
+        className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4"
+      >
+        <h2 className="font-display text-base font-bold text-[var(--text)]">
+          This device
+        </h2>
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          The hub remembers where you left off — section, folder, open chat,
+          search and scroll — on this device only, and restores it after
+          updates. Appearance follows your system light/dark setting.
+        </p>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <p className="text-sm text-[var(--text)]">
+            Home status card (“Your Muse, organised your way”):{" "}
+            {cardCleared ? "cleared" : "showing"}.
+          </p>
+          <button
+            type="button"
+            aria-label={cardCleared ? "Show the home status card again" : "Clear the home status card"}
+            className={ghostBtn}
+            onClick={() => {
+              setHomeCardCleared(!cardCleared);
+              setCardCleared(!cardCleared);
+              hub.notice(
+                cardCleared
+                  ? "Home status card is back."
+                  : "Home status card cleared.",
+              );
+            }}
+          >
+            {cardCleared ? "Show it again" : "Clear it"}
+          </button>
+        </div>
+        {confirmReset ? (
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <p className="w-full text-sm text-[var(--text)]">
+              Forget the saved place on this device? Your spaces, chats and
+              folders are untouched — the hub just reopens at Home.
+            </p>
+            <button
+              type="button"
+              aria-label="Confirm forgetting the saved place on this device"
+              className={primaryBtn}
+              onClick={() => {
+                try {
+                  localStorage.removeItem("muse-hub-nav-v1");
+                  localStorage.removeItem("muse-hub-seen-v1");
+                } catch {
+                  // Storage unavailable: nothing saved to forget.
+                }
+                setConfirmReset(false);
+                hub.go("home");
+                hub.notice("Saved place forgotten — back at Home.");
+              }}
+            >
+              Forget saved place
+            </button>
+            <button
+              type="button"
+              aria-label="Cancel forgetting the saved place"
+              className={ghostBtn}
+              onClick={() => setConfirmReset(false)}
+            >
+              Cancel
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            aria-label="Forget the saved place on this device"
+            className={`${ghostBtn} mt-3`}
+            onClick={() => setConfirmReset(true)}
+          >
+            Forget saved place
+          </button>
+        )}
+        <div className="mt-4 border-t border-[var(--border)] pt-3">
+          <p className="text-sm text-[var(--text)]">
+            Layout: long-press any module, tile, row or chip anywhere in
+            the hub and drag to reorganise it. Order persists across
+            reloads and syncs.
+          </p>
+          <button
+            type="button"
+            aria-label="Reset all module and list layout order to built-in"
+            className={`${ghostBtn} mt-2`}
+            disabled={resetLayout.isPending}
+            onClick={() => resetLayout.mutate()}
+          >
+            {resetLayout.isPending ? "Resetting layout…" : "Reset layout order"}
+          </button>
+        </div>
+      </section>
+          ),
+        },
+        {
+          id: "account-note",
+          label: "Muse account note",
+          node: (
+      <p className="text-xs text-[var(--dim)]">
+        Muse account settings — profile, subscription, notifications — live
+        in the Muse app's own Settings; a Space can't reach them. Everything
+        above is this hub's real controls. Connector status is as of{" "}
+        {state.sync.catalogAsOf} unless synced since; verify one live from{" "}
+        <button
+          type="button"
+          aria-label="Open Connectors"
+          className="font-medium text-[var(--accent)]"
+          onClick={() => hub.go("connectors")}
+        >
+          Connectors
+        </button>
+        .
+      </p>
+          ),
+        },
+      ]}
+    />
   );
 }

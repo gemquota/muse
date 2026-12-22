@@ -1,0 +1,23 @@
+[Unit]
+Description=Gang wake receiver
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/hatch/workspace/muse/gang-wake-receiver
+EnvironmentFile=/home/hatch/.config/gang-wake-receiver/env
+ExecStart=/usr/bin/python3 -m gang_wake.receiver serve --host 127.0.0.1 --port 8765 --task-source github --executor inbox
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+KillMode=control-group
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/hatch/workspace/muse/gang-wake-receiver/state
+UMask=0077
+
+[Install]
+WantedBy=default.target

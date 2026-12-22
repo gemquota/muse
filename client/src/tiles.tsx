@@ -106,9 +106,11 @@ export function ViewToggle({
 //
 // Long-press anywhere on a tile (including its buttons — a quick tap still
 // clicks them) to enter arrange mode and drag it to a new position.
-// Long-press / drag its right or bottom edge or corner to resize.
-// In arrange mode, dragging starts on movement and corner grips show.
-// An explicit Arrange button + move/size buttons cover anyone who can't
+// Resizing is the handle at the tile's bottom-right corner: it appears
+// in arrange mode as a real grabbable button (touch-action:none, drag
+// to resize, arrow keys when focused). Long-pressing the corner itself
+// also enters resize directly. There are no +/- size buttons. An
+// explicit Arrange button + move buttons cover anyone who can't
 // long-press. Order and size persist server-side; local order/size are
 // held until the server state catches up so tiles never snap back.
 //
@@ -129,15 +131,16 @@ export interface TileItem {
   h: number;
 }
 
-type Edge = "right" | "bottom" | "corner";
-
 interface PressState {
   id: number;
   pointerId: number;
   startX: number;
   startY: number;
   mode: "drag" | "resize";
-  edge: Edge;
+  /** Grabbed the visible handle in arrange mode: movement resizes at
+   *  once. A corner press outside arrange mode must long-press first,
+   *  so a scroll starting in the corner still scrolls. */
+  immediateResize: boolean;
   startW: number;
   startH: number;
   rect: { left: number; top: number; width: number; height: number };
@@ -169,8 +172,10 @@ const ROW_SPAN: Record<number, string> = {
   3: "row-span-3",
 };
 const LONG_PRESS_MS = 360;
-const RESIZE_PRESS_MS = 240;
-const EDGE_ZONE = 30;
+const RESIZE_PRESS_MS = 300;
+/** Bottom-right corner zone that long-presses into resize; matches the
+ *  visible handle's hit area in arrange mode. */
+const HANDLE_ZONE = 44;
 
 export function TileGrid<T extends TileItem>({
   items,
@@ -382,7 +387,7 @@ export function TileGrid<T extends TileItem>({
       const dy = e.clientY - press.startY;
       if (!press.activated) {
         const dist = Math.hypot(dx, dy);
-        if (press.mode === "resize" && dist > 8) {
+        if (press.immediateResize && dist > 4) {
           activate(press);
         } else if (press.mode === "drag" && arrangingRef.current && dist > 6) {
           activate(press);
@@ -426,14 +431,15 @@ export function TileGrid<T extends TileItem>({
           }
         }
       } else {
-        const w =
-          press.edge === "bottom"
-            ? press.startW
-            : Math.min(4, Math.max(1, press.startW + Math.round(dx / (press.cellW + 8))));
-        const h =
-          press.edge === "right"
-            ? press.startH
-            : Math.min(3, Math.max(1, press.startH + Math.round(dy / (press.cellH + 8))));
+        // Handle drag: the first span change lands after ~35% of a cell
+        // (half a phone-width cell felt like the handle did nothing),
+        // then one span per cell after that.
+        const steps = (delta: number, cell: number) =>
+          delta >= 0
+            ? Math.floor((delta + cell * 0.65) / cell)
+            : -Math.floor((-delta + cell * 0.65) / cell);
+        const w = Math.min(4, Math.max(1, press.startW + steps(dx, press.cellW + 8)));
+        const h = Math.min(3, Math.max(1, press.startH + steps(dy, press.cellH + 8)));
         setResizeView((current) =>
           current && current.id === press.id && current.w === w && current.h === h
             ? current
@@ -463,24 +469,34 @@ export function TileGrid<T extends TileItem>({
     };
   }, [activate, currentIds, endPress, setOrder]);
 
-  const onTilePointerDown = (e: ReactPointerEvent, item: T) => {
+  const onTilePointerDown = (
+    e: ReactPointerEvent,
+    item: T,
+    opts?: { forceResize?: boolean; tileEl?: HTMLElement },
+  ) => {
     if (!arrange) return;
     if (e.pointerType === "mouse" && e.button !== 0) return;
     if (pressRef.current) return;
-    const el = e.currentTarget as HTMLElement;
+    // A tile press is the tile's gesture; don't let an enclosing
+    // long-press module wrapper arm its own drag from the same press.
+    e.stopPropagation();
+    const el = opts?.tileEl ?? (e.currentTarget as HTMLElement);
     const rect = el.getBoundingClientRect();
     const size = sizeOf(item);
-    // Edge/corner proximity decides resize vs drag. The top-right button
-    // row is excluded from the right-edge zone so long-pressing ▶/ⓘ/⚙
-    // drags instead of resizing; a press starting on any button drags.
-    const onButton = Boolean(
-      (e.target as HTMLElement).closest("button, a, input, select, textarea"),
+    // Resize starts from the bottom-right handle only: grabbing the
+    // visible handle in arrange mode, or long-pressing that corner
+    // (which is where the handle appears). The corner check overrides
+    // whatever button sits under it — that override is the fix: the
+    // old grip was pointer-events-none over tile buttons, and presses
+    // on buttons were classified as drags, so resize never started.
+    const onHandle = Boolean(
+      opts?.forceResize ||
+        (e.target as HTMLElement).closest("[data-resize-handle]"),
     );
-    const nearRight = e.clientX > rect.right - EDGE_ZONE && e.clientY > rect.top + 46;
-    const nearBottom = e.clientY > rect.bottom - EDGE_ZONE;
-    const mode: PressState["mode"] =
-      !onButton && (nearRight || nearBottom) ? "resize" : "drag";
-    const edge: Edge = nearRight && nearBottom ? "corner" : nearRight ? "right" : "bottom";
+    const inCorner =
+      e.clientX >= rect.right - HANDLE_ZONE &&
+      e.clientY >= rect.bottom - HANDLE_ZONE;
+    const mode: PressState["mode"] = onHandle || inCorner ? "resize" : "drag";
 
     const container = containerRef.current;
     let cellW = rect.width / Math.max(1, size.w);
@@ -499,7 +515,7 @@ export function TileGrid<T extends TileItem>({
       startX: e.clientX,
       startY: e.clientY,
       mode,
-      edge,
+      immediateResize: mode === "resize" && arrangingRef.current && onHandle,
       startW: size.w,
       startH: size.h,
       rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
@@ -533,7 +549,7 @@ export function TileGrid<T extends TileItem>({
         <div className="mb-1 flex justify-end">
           <button
             type="button"
-            aria-label={`Arrange ${label}: drag to reorder, drag a corner to resize`}
+            aria-label={`Arrange ${label}: drag to reorder, drag the bottom-right handle to resize`}
             className="flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium text-[var(--dim)]"
             onClick={() => {
               setArrangingBoth(true);
@@ -551,7 +567,8 @@ export function TileGrid<T extends TileItem>({
           aria-label={`Arrange ${label}`}
         >
           <span className="text-xs font-semibold text-[var(--text)]">
-            Arranging — drag tiles, drag a corner to resize
+            Arranging — drag tiles to reorder; grab the handle at a tile's
+            bottom-right corner and drag to resize
           </span>
           {selected && selectedSize && (
             <>
@@ -574,46 +591,6 @@ export function TileGrid<T extends TileItem>({
               <span className="font-mono2 text-[11px] text-[var(--dim)]">
                 {selectedSize.w}×{selectedSize.h}
               </span>
-              <button
-                type="button"
-                aria-label="Make selected narrower"
-                className="rounded-full border border-[var(--border)] px-2 py-1 text-xs text-[var(--text)]"
-                onClick={() =>
-                  commitResize(selected, Math.max(1, selectedSize.w - 1), selectedSize.h)
-                }
-              >
-                −W
-              </button>
-              <button
-                type="button"
-                aria-label="Make selected wider"
-                className="rounded-full border border-[var(--border)] px-2 py-1 text-xs text-[var(--text)]"
-                onClick={() =>
-                  commitResize(selected, Math.min(4, selectedSize.w + 1), selectedSize.h)
-                }
-              >
-                +W
-              </button>
-              <button
-                type="button"
-                aria-label="Make selected shorter"
-                className="rounded-full border border-[var(--border)] px-2 py-1 text-xs text-[var(--text)]"
-                onClick={() =>
-                  commitResize(selected, selectedSize.w, Math.max(1, selectedSize.h - 1))
-                }
-              >
-                −H
-              </button>
-              <button
-                type="button"
-                aria-label="Make selected taller"
-                className="rounded-full border border-[var(--border)] px-2 py-1 text-xs text-[var(--text)]"
-                onClick={() =>
-                  commitResize(selected, selectedSize.w, Math.min(3, selectedSize.h + 1))
-                }
-              >
-                +H
-              </button>
             </>
           )}
           <button
@@ -651,7 +628,7 @@ export function TileGrid<T extends TileItem>({
               data-tile-id={item.id}
               className={`tile-press relative select-none ${
                 view === "grid" ? `${COL_SPAN[w] ?? "col-span-1"} ${ROW_SPAN[h] ?? "row-span-1"}` : ""
-              } ${arranging && !isDragged ? "tile-wiggle" : ""} ${
+              } ${
                 arranging && selectedId === item.id ? "tile-selected" : ""
               } ${isDragged ? "opacity-35 saturate-50" : ""}`}
               style={view === "list" ? { minHeight: 76 + (h - 1) * 56 } : undefined}
@@ -669,22 +646,49 @@ export function TileGrid<T extends TileItem>({
             >
               {renderTile(item, { w, h, arranging })}
               {arrange && arranging && !isDragged && (
-                <>
-                  <span
-                    aria-hidden
-                    className="pointer-events-none absolute bottom-8 right-0 top-12 w-2 rounded-l bg-[var(--accent)]/30"
-                  />
-                  <span
-                    aria-hidden
-                    className="pointer-events-none absolute bottom-0 left-0 right-8 h-2 rounded-t bg-[var(--accent)]/30"
-                  />
-                  <span
-                    aria-hidden
-                    className="pointer-events-none absolute bottom-0 right-0 flex h-8 w-8 items-center justify-center rounded-tl-xl bg-[var(--accent)] text-[var(--on-accent)] shadow"
-                  >
-                    <Maximize2 size={14} />
-                  </span>
-                </>
+                <button
+                  type="button"
+                  data-resize-handle
+                  aria-label={`Resize tile, currently ${w} by ${h}. Drag to resize, or focus and use arrow keys.`}
+                  title="Drag to resize"
+                  className={`absolute bottom-0 right-0 z-20 flex h-11 w-11 cursor-nwse-resize touch-none items-end justify-end rounded-tl-2xl p-2 shadow ${
+                    isResizing
+                      ? "bg-[var(--text)] text-[var(--bg)]"
+                      : "bg-[var(--accent)] text-[var(--on-accent)]"
+                  }`}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    const tileEl =
+                      (e.currentTarget as HTMLElement).closest<HTMLElement>(
+                        "[data-tile-id]",
+                      ) ?? undefined;
+                    onTilePointerDown(e, item, { forceResize: true, tileEl });
+                  }}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                  }}
+                  onKeyDown={(e) => {
+                    const next =
+                      e.key === "ArrowRight"
+                        ? { w: Math.min(4, w + 1), h }
+                        : e.key === "ArrowLeft"
+                          ? { w: Math.max(1, w - 1), h }
+                          : e.key === "ArrowDown"
+                            ? { w, h: Math.min(3, h + 1) }
+                            : e.key === "ArrowUp"
+                              ? { w, h: Math.max(1, h - 1) }
+                              : null;
+                    if (!next) return;
+                    e.preventDefault();
+                    setSelectedId(item.id);
+                    if (next.w !== w || next.h !== h) {
+                      commitResize(item, next.w, next.h);
+                    }
+                  }}
+                >
+                  <Maximize2 size={16} aria-hidden />
+                </button>
               )}
               {isResizing && (
                 <span

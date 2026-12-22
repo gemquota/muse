@@ -8,6 +8,7 @@ import {
   Calendar,
   Camera,
   Car,
+  ClipboardList,
   Coffee,
   Database,
   Dumbbell,
@@ -18,10 +19,13 @@ import {
   FolderTree,
   Gamepad2,
   Globe,
+  Hash,
   Heart,
+  Home,
   Leaf,
   Lightbulb,
   Mail,
+  MessageCircle,
   MessagesSquare,
   Microscope,
   Moon,
@@ -31,6 +35,7 @@ import {
   Plug,
   Rocket,
   Rss,
+  Settings,
   Shapes,
   Shield,
   ShoppingBag,
@@ -38,6 +43,7 @@ import {
   Sun,
   Target,
   Telescope,
+  Users,
   Wallet,
   Waves,
   Wrench,
@@ -56,7 +62,11 @@ export type Milestone = State["milestones"][number];
 export type Kind = Node["kind"];
 export type Section =
   | "home"
+  | "main-chat"
   | "chat"
+  | "side-chats"
+  | "network"
+  | "channels"
   | "spaces"
   | "feed"
   | "ideas"
@@ -64,7 +74,9 @@ export type Section =
   | "connectors"
   | "library"
   | "files"
-  | "organise";
+  | "organise"
+  | "work"
+  | "settings";
 
 export const KIND_META: Record<Kind, { label: string; plural: string; icon: LucideIcon; color: string }> = {
   space: { label: "Space", plural: "Spaces", icon: Shapes, color: "#e8a33d" },
@@ -77,8 +89,12 @@ export const KIND_META: Record<Kind, { label: string; plural: string; icon: Luci
 };
 
 export const SECTION_META: Array<{ id: Section; label: string; icon: LucideIcon }> = [
-  { id: "home", label: "Home", icon: Bot },
-  { id: "chat", label: "Chat", icon: MessagesSquare },
+  { id: "home", label: "Home", icon: Home },
+  { id: "main-chat", label: "Main Chat", icon: MessageCircle },
+  { id: "chat", label: "All Chats", icon: MessagesSquare },
+  { id: "side-chats", label: "Side Chats", icon: MessagesSquare },
+  { id: "network", label: "Muse Network", icon: Users },
+  { id: "channels", label: "Channels", icon: Hash },
   { id: "spaces", label: "Spaces", icon: Shapes },
   { id: "feed", label: "Feed", icon: Rss },
   { id: "ideas", label: "Ideas", icon: Lightbulb },
@@ -87,6 +103,8 @@ export const SECTION_META: Array<{ id: Section; label: string; icon: LucideIcon 
   { id: "library", label: "Library", icon: BookMarked },
   { id: "files", label: "Files", icon: FolderTree },
   { id: "organise", label: "Folders", icon: Folder },
+  { id: "work", label: "Work", icon: ClipboardList },
+  { id: "settings", label: "Settings", icon: Settings },
 ];
 
 export function parseMeta(node: Node): Record<string, unknown> {
@@ -160,6 +178,8 @@ export interface Hub {
   state: State;
   section: Section;
   go: (section: Section, folderId?: number | null) => void;
+  /** Opens the main side drawer (phone overlay; a rail on desktop). */
+  openDrawer: () => void;
   openFolderId: number | null;
   openChat: (chatId: number) => void;
   /** ⓘ details view. */

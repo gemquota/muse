@@ -1,5 +1,13 @@
 import { useMemo, useState } from "react";
-import { ChevronRight, Folder, FolderOpen, Plus } from "lucide-react";
+import { useMutation } from "@tanstack/react-query";
+import { ChevronRight, Folder, FolderOpen, GripVertical, Plus } from "lucide-react";
+import { api } from "./api";
+import {
+  ReorderBar,
+  ReorderMoveButtons,
+  useLongPressReorder,
+  type LongPressReorder,
+} from "./reorder";
 import {
   descendantFolderIds,
   tileSize,
@@ -20,8 +28,8 @@ export function flattenFolders(
   }
   const out: Array<{ folder: FolderT; depth: number }> = [];
   const walk = (parentId: number | null, depth: number) => {
-    for (const f of (children.get(parentId) ?? []).sort((a, b) =>
-      a.name.localeCompare(b.name),
+    for (const f of (children.get(parentId) ?? []).sort(
+      (a, b) => a.sort - b.sort || a.name.localeCompare(b.name),
     )) {
       out.push({ folder: f, depth });
       walk(f.id, depth + 1);
@@ -72,8 +80,34 @@ export function NodeRow({ node, showFolder = true }: { node: Node; showFolder?: 
   return <NodeTile node={node} w={1} h={h} view="list" showFolder={showFolder} />;
 }
 
-export function FolderTree({ compact: _compact = false }: { compact?: boolean }) {
+export function FolderTree({
+  compact: _compact = false,
+  reorder: externalReorder,
+}: {
+  compact?: boolean;
+  /** Main drawer passes its shared hook; standalone trees (Organise)
+   *  run their own so folders long-press-drag among siblings anywhere. */
+  reorder?: LongPressReorder;
+}) {
   const hub = useHub();
+  const persistOrder = useMutation({
+    mutationFn: async (args: { group: string; ids: Array<string | number> }) => {
+      const parent = args.group.slice("folder:".length);
+      await api.reorderFolders({
+        parentId: parent === "root" ? null : Number(parent),
+        ids: args.ids.map(Number),
+      });
+    },
+    onSuccess: hub.refresh,
+    onError: (e) =>
+      hub.notice(e instanceof Error ? e.message : "Reorder failed."),
+  });
+  const internalReorder = useLongPressReorder({
+    onCommit: async (group, ids) => {
+      await persistOrder.mutateAsync({ group, ids });
+    },
+  });
+  const reorder = externalReorder ?? internalReorder;
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
   const counts = useMemo(() => {
     const map = new Map<number, number>();
@@ -91,25 +125,55 @@ export function FolderTree({ compact: _compact = false }: { compact?: boolean })
   const unfiled = hub.state.nodes.filter((n) => !n.archived && n.folderId === null).length;
 
   const renderLevel = (parentId: number | null, depth: number): React.ReactNode => {
-    const level = hub.state.folders
+    const sorted = hub.state.folders
       .filter((f) => f.parentId === parentId)
-      .sort((a, b) => a.name.localeCompare(b.name));
-    return level.map((folder) => {
+      .sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name));
+    const group = `folder:${parentId ?? "root"}`;
+    const orderedIds = reorder.orderFor(group, sorted.map((f) => f.id));
+    const byId = new Map(sorted.map((f) => [f.id, f]));
+    const level = orderedIds
+      .map((id) => byId.get(Number(id)))
+      .filter((f): f is FolderT => Boolean(f));
+    return level.map((folder, index) => {
       const hasChildren = hub.state.folders.some((f) => f.parentId === folder.id);
       const isOpen = expanded.has(folder.id);
       const isCurrent = hub.section === "organise" && hub.openFolderId === folder.id;
+      const isDragged =
+        reorder.draggingGroup === group &&
+        String(reorder.draggingId) === String(folder.id);
       return (
         <div key={folder.id}>
           <div
-            className="group flex items-center gap-0.5 rounded-lg pr-1"
+            {...reorder.rowProps({
+                  id: folder.id,
+                  group,
+                  ids: orderedIds,
+                  preview: (
+                    <div className="flex items-center gap-2 px-3 py-2">
+                      <GripVertical size={15} className="shrink-0 text-[var(--dim)]" />
+                      <Folder
+                        size={16}
+                        style={{ color: folder.color || "var(--accent)" }}
+                      />
+                      <span className="truncate text-sm font-medium text-[var(--text)]">
+                        {folder.name}
+                      </span>
+                    </div>
+                  ),
+                })}
+            className={`tile-press group flex items-center gap-0.5 rounded-lg pr-1 ${isDragged ? "opacity-35 saturate-50" : ""}`}
             style={{
               paddingLeft: depth * 14,
               background: isCurrent ? "var(--raised)" : undefined,
             }}
           >
+            {reorder.arranging && (
+              <GripVertical size={15} className="shrink-0 text-[var(--dim)]" aria-hidden />
+            )}
             {hasChildren ? (
               <button
                 type="button"
+                data-reorder-ignore
                 aria-label={isOpen ? `Collapse folder ${folder.name}` : `Expand folder ${folder.name}`}
                 className="p-1.5 text-[var(--dim)]"
                 onClick={() =>
@@ -147,14 +211,25 @@ export function FolderTree({ compact: _compact = false }: { compact?: boolean })
                 {counts.get(folder.id) ?? 0}
               </span>
             </button>
-            <button
-              type="button"
-              aria-label={`New subfolder in ${folder.name}`}
-              className="rounded-full p-1.5 text-[var(--dim)]"
-              onClick={() => hub.createFolderIn(folder.id)}
-            >
-              <Plus size={14} />
-            </button>
+            {reorder.arranging ? (
+              <ReorderMoveButtons
+                label={`folder ${folder.name}`}
+                canMoveUp={index > 0}
+                canMoveDown={index < level.length - 1}
+                onMoveUp={() => reorder.move(group, orderedIds, folder.id, -1)}
+                onMoveDown={() => reorder.move(group, orderedIds, folder.id, 1)}
+              />
+            ) : (
+              <button
+                type="button"
+                data-reorder-ignore
+                aria-label={`New subfolder in ${folder.name}`}
+                className="rounded-full p-1.5 text-[var(--dim)]"
+                onClick={() => hub.createFolderIn(folder.id)}
+              >
+                <Plus size={14} />
+              </button>
+            )}
           </div>
           {isOpen && renderLevel(folder.id, depth + 1)}
         </div>
@@ -164,6 +239,13 @@ export function FolderTree({ compact: _compact = false }: { compact?: boolean })
 
   return (
     <div>
+      {!externalReorder && reorder.arranging && (
+        <ReorderBar
+          label="folders"
+          hint="drag folders among their siblings"
+          onDone={() => reorder.setArranging(false)}
+        />
+      )}
       <button
         type="button"
         aria-label="Open unfiled items"
@@ -195,6 +277,12 @@ export function FolderTree({ compact: _compact = false }: { compact?: boolean })
       >
         <Plus size={15} /> New folder
       </button>
+      {!externalReorder && !reorder.arranging && hub.state.folders.length > 0 && (
+        <p className="px-2 pt-2 text-[11px] text-[var(--dim)]">
+          Long-press a folder to reorganise.
+        </p>
+      )}
+      {!externalReorder && reorder.dragClone}
     </div>
   );
 }

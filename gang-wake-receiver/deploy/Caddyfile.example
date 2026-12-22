@@ -1,0 +1,12 @@
+# Replace the hostname only after Dayne approves a real public route.
+# The receiver itself stays on loopback. Do not log Authorization headers.
+wake.example.invalid {
+    request_body {
+        max_size 16KB
+    }
+
+    reverse_proxy 127.0.0.1:8765 {
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+}

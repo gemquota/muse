@@ -3,16 +3,19 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Archive,
   ArrowLeft,
+  ArrowUpDown,
   Bot,
   Check,
   ClipboardList,
   Copy,
   CornerUpRight,
   GitBranch,
+  GripVertical,
   Hammer,
   Info,
   Link2,
-  PanelLeft,
+  Menu,
+  PanelRight,
   Pin,
   Plus,
   RefreshCw,
@@ -27,6 +30,12 @@ import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
 import { Markdown } from "./markdown";
+import {
+  ReorderBar,
+  ReorderMoveButtons,
+  useLongPressReorder,
+  type ReorderId,
+} from "./reorder";
 
 const FIELDS = actionFields<typeof Actions>();
 import {
@@ -51,9 +60,12 @@ import {
   useViewMode,
   type SortMode,
 } from "./tiles";
+import { ReorderableList, ReorderableModules } from "./layout";
+import { WorkItemCard, type WorkItem } from "./work";
+
+export { WorkStatusChip } from "./work";
 
 type ThreadMessage = ApiResponse<typeof api, "getThread">["messages"][number];
-type WorkItem = ApiResponse<typeof api, "getThread">["workItems"][number];
 
 /** Synced from a real Muse chat — two-way sync applies. */
 export function isLinkedChat(node: Node): boolean {
@@ -62,6 +74,41 @@ export function isLinkedChat(node: Node): boolean {
 /** Thread with another Muse/person. */
 export function peerOf(node: Node): string {
   return metaStr(node, "peer");
+}
+/**
+ * Chat that lives on an external messaging channel. Synced channel
+ * conversations arrive titled by their service ("WhatsApp",
+ * "Messenger") with no channel metadata, so exact service titles on
+ * linked chats count too.
+ */
+const CHANNEL_CHAT_TITLES = new Set([
+  "whatsapp",
+  "messenger",
+  "telegram",
+  "signal",
+  "imessage",
+]);
+export function isChannelChat(node: Node): boolean {
+  return Boolean(
+    metaStr(node, "channel") ||
+      metaStr(node, "channelType") ||
+      metaStr(node, "source") === "channel" ||
+      node.externalKey?.startsWith("channel:") ||
+      (isLinkedChat(node) && CHANNEL_CHAT_TITLES.has(node.title.trim().toLowerCase())),
+  );
+}
+export function channelLabelOf(node: Node): string {
+  return metaStr(node, "channel") || metaStr(node, "channelType") || node.title;
+}
+/** The synced main conversation ("Conversation (Main)" / "Main Chat"). */
+export function isMainChat(node: Node): boolean {
+  return Boolean(
+    node.kind === "chat" &&
+      (metaStr(node, "role") === "main" ||
+        (isLinkedChat(node) &&
+          (/^conversation \(main\)$/i.test(node.title.trim()) ||
+            /\bmain chat\b/i.test(node.title)))),
+  );
 }
 export function peerLabelOf(node: Node): string {
   return metaStr(node, "peerLabel") || metaStr(node, "peer");
@@ -82,9 +129,18 @@ export function linkedTitleOf(node: Node): string {
   return metaStr(node, "linkedTitle") || node.title;
 }
 
-/** Pinned first, then most-recently opened, then most-recently updated. */
+/**
+ * Threads-drawer order. Once Dayne long-press-reorganises a sibling
+ * group, its manual order (meta drawerSort) rules. Chats with no manual
+ * position yet (new/synced since) sit above the manual block, pinned
+ * then most-recently opened; before any reorganise that is the order.
+ */
 function chatOrder(chats: Node[]): Node[] {
   return [...chats].sort((a, b) => {
+    const aSort = metaNum(a, "drawerSort");
+    const bSort = metaNum(b, "drawerSort");
+    if (aSort > 0 && bSort > 0) return aSort - bSort;
+    if ((aSort > 0) !== (bSort > 0)) return aSort > 0 ? 1 : -1;
     if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
     const opened = metaStr(b, "lastOpenedAt").localeCompare(metaStr(a, "lastOpenedAt"));
     if (opened !== 0) return opened;
@@ -97,17 +153,32 @@ export function ChatSection({ chatId }: { chatId: number | null }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const thread = chatId !== null ? hub.state.nodes.find((n) => n.id === chatId) : undefined;
 
+  // Escape closes the phone threads drawer (desktop rail stays put).
+  // While reorganising, the reorder hook's capture-phase Escape exits
+  // that mode first and stops this from firing.
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSidebarOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [sidebarOpen]);
+
   return (
     <div
       className={
         thread ? "flex min-h-0 flex-1 items-stretch gap-4" : "flex items-start gap-4"
       }
     >
-      {/* Sidebar: drawer on phone, rail on desktop */}
+      {/* Threads drawer on the right (main menu owns the left):
+          overlay drawer on phone, rail on desktop. */}
       <div
         className={`${
-          sidebarOpen ? "fixed inset-y-0 left-0 z-40 flex w-[85vw] max-w-xs shadow-2xl" : "hidden"
-        } lg:z-auto lg:flex lg:w-72 lg:shrink-0 lg:shadow-none ${
+          sidebarOpen
+            ? "fixed inset-y-0 right-0 z-40 flex w-[85vw] max-w-xs shadow-2xl"
+            : "hidden"
+        } lg:order-2 lg:z-auto lg:flex lg:w-72 lg:shrink-0 lg:shadow-none ${
           thread ? "lg:h-full lg:min-h-0 lg:py-3" : "lg:sticky lg:top-4"
         }`}
       >
@@ -120,14 +191,16 @@ export function ChatSection({ chatId }: { chatId: number | null }) {
       {sidebarOpen && (
         <button
           type="button"
-          aria-label="Close thread sidebar"
+          aria-label="Dismiss thread sidebar"
           className="fixed inset-0 z-30 bg-black/50 lg:hidden"
           onClick={() => setSidebarOpen(false)}
         />
       )}
       <div
         className={
-          thread ? "flex min-h-0 min-w-0 flex-1 flex-col" : "min-w-0 flex-1"
+          thread
+            ? "flex min-h-0 min-w-0 flex-1 flex-col lg:order-1"
+            : "min-w-0 flex-1 lg:order-1"
         }
       >
         {thread ? (
@@ -135,10 +208,14 @@ export function ChatSection({ chatId }: { chatId: number | null }) {
             key={thread.id}
             chatId={thread.id}
             title={thread.title}
+            sidebarOpen={sidebarOpen}
             onOpenSidebar={() => setSidebarOpen(true)}
           />
         ) : (
-          <ChatList onOpenSidebar={() => setSidebarOpen(true)} />
+          <ChatList
+            sidebarOpen={sidebarOpen}
+            onOpenSidebar={() => setSidebarOpen(true)}
+          />
         )}
       </div>
     </div>
@@ -184,20 +261,84 @@ function ChatSidebar({
   const q = filter.trim().toLowerCase();
   const matches = (n: Node) => !q || n.title.toLowerCase().includes(q);
 
-  const renderChat = (chat: Node, depth: number): React.ReactNode => {
-    const kids = chatOrder(childrenOf.get(chat.id) ?? []);
+  // Long-press reorganise: threads reorder among siblings (roots with
+  // roots, branches with branches). A search filter disables it — a
+  // partial list must never rewrite the full order. Hidden (archived)
+  // siblings keep positions after the visible block on commit.
+  const allChats = hub.state.nodes.filter((n) => n.kind === "chat");
+  const commitIdsRef = useRef<Record<string, number[]>>({});
+  const persistOrder = useMutation({
+    mutationFn: (ids: number[]) => api.reorderDrawerChats({ ids }),
+    onSuccess: hub.refresh,
+    onError: (e) =>
+      hub.notice(e instanceof Error ? e.message : "Reorder failed."),
+  });
+  const reorder = useLongPressReorder({
+    enabled: !q,
+    onCommit: async (group, ids) => {
+      const visible = ids.map(Number);
+      const full = commitIdsRef.current[group] ?? visible;
+      const hidden = full.filter((id) => !visible.includes(id));
+      await persistOrder.mutateAsync([...visible, ...hidden]);
+    },
+  });
+  const { arranging: threadsArranging, setArranging: setThreadsArranging } = reorder;
+  useEffect(() => {
+    if (q && threadsArranging) setThreadsArranging(false);
+  }, [q, threadsArranging, setThreadsArranging]);
+
+  const orderedSiblings = (group: string, siblings: Node[]): Node[] => {
+    const byId = new Map(siblings.map((c) => [c.id, c]));
+    return reorder
+      .orderFor(group, siblings.map((c) => c.id))
+      .map((id) => byId.get(Number(id)))
+      .filter((c): c is Node => Boolean(c));
+  };
+
+  const renderChat = (
+    chat: Node,
+    depth: number,
+    group: string,
+    siblingIds: ReorderId[],
+  ): React.ReactNode => {
+    const kidGroup = `chat:${chat.id}`;
+    commitIdsRef.current[kidGroup] = chatOrder(
+      allChats.filter((c) => metaNum(c, "branchOf") === chat.id && c.id !== chat.id),
+    ).map((c) => c.id);
+    const kids = orderedSiblings(kidGroup, chatOrder(childrenOf.get(chat.id) ?? []));
     const selfMatch = matches(chat);
     const kidMatch = kids.some((k) => matches(k));
     if (!selfMatch && !kidMatch) return null;
     const isBranch = metaNum(chat, "branchOf") > 0;
+    const index = siblingIds.findIndex((id) => String(id) === String(chat.id));
+    const isDragged =
+      reorder.draggingGroup === group &&
+      String(reorder.draggingId) === String(chat.id);
     return (
       <div key={chat.id}>
         <div
-          className={`group flex items-center gap-1 rounded-lg pr-1 ${
+          {...reorder.rowProps({
+            id: chat.id,
+            group,
+            ids: siblingIds,
+            disabled: Boolean(q),
+            preview: (
+              <div className="flex items-center gap-2 px-3 py-2">
+                <GripVertical size={15} className="shrink-0 text-[var(--dim)]" />
+                <span className="truncate text-sm font-medium text-[var(--text)]">
+                  {chat.title}
+                </span>
+              </div>
+            ),
+          })}
+          className={`tile-press group flex items-center gap-1 rounded-lg pr-1 ${
             activeId === chat.id ? "bg-[var(--raised)]" : ""
-          }`}
+          } ${isDragged ? "opacity-35 saturate-50" : ""}`}
           style={{ paddingLeft: depth * 16 }}
         >
+          {reorder.arranging && (
+            <GripVertical size={15} className="shrink-0 text-[var(--dim)]" aria-hidden />
+          )}
           <button
             type="button"
             aria-label={`Open chat ${chat.title}`}
@@ -248,35 +389,106 @@ function ChatSidebar({
               </span>
             </span>
           </button>
-          <button
-            type="button"
-            aria-label={`Details for chat ${chat.title}`}
-            className="rounded-full p-1.5 text-[var(--dim)]"
-            onClick={() => hub.openNode(chat)}
-          >
-            <Info size={14} />
-          </button>
-          <button
-            type="button"
-            aria-label={`Edit chat ${chat.title}`}
-            className="rounded-full p-1.5 text-[var(--dim)]"
-            onClick={() => hub.editNode(chat)}
-          >
-            <Settings size={14} />
-          </button>
+          {reorder.arranging ? (
+            <ReorderMoveButtons
+              label={`chat ${chat.title}`}
+              canMoveUp={index > 0}
+              canMoveDown={index < siblingIds.length - 1}
+              onMoveUp={() => reorder.move(group, siblingIds, chat.id, -1)}
+              onMoveDown={() => reorder.move(group, siblingIds, chat.id, 1)}
+            />
+          ) : (
+            <>
+              <button
+                type="button"
+                data-reorder-ignore
+                aria-label={`Details for chat ${chat.title}`}
+                className="rounded-full p-1.5 text-[var(--dim)]"
+                onClick={() => hub.openNode(chat)}
+              >
+                <Info size={14} />
+              </button>
+              <button
+                type="button"
+                data-reorder-ignore
+                aria-label={`Edit chat ${chat.title}`}
+                className="rounded-full p-1.5 text-[var(--dim)]"
+                onClick={() => hub.editNode(chat)}
+              >
+                <Settings size={14} />
+              </button>
+            </>
+          )}
         </div>
-        {kids.map((kid) => renderChat(kid, depth + 1))}
+        {kids.map((kid) =>
+          renderChat(kid, depth + 1, kidGroup, kids.map((k) => k.id)),
+        )}
       </div>
     );
   };
 
+  const rootGroup = "chat:root";
+  commitIdsRef.current[rootGroup] = chatOrder(
+    allChats.filter((c) => {
+      const parent = metaNum(c, "branchOf");
+      return !parent || parent === c.id || !allChats.some((p) => p.id === parent);
+    }),
+  ).map((c) => c.id);
+  const orderedRoots = orderedSiblings(rootGroup, roots);
+
   return (
     <aside
+      id="muse-threads-drawer"
       aria-label="Chat threads"
-      className="flex h-full max-h-dvh min-h-0 w-full flex-col overflow-hidden rounded-none border-r border-[var(--border)] bg-[var(--surface)] lg:max-h-[calc(100dvh-2rem)] lg:rounded-[var(--radius)] lg:border"
+      className="drawer-in-right flex h-full max-h-dvh min-h-0 w-full flex-col overflow-hidden rounded-none border-l border-[var(--border)] bg-[var(--surface)] lg:max-h-[calc(100dvh-2rem)] lg:rounded-[var(--radius)] lg:border"
     >
-      <div className="flex items-center gap-2 px-3 pb-2 pt-safe lg:pt-3">
-        <h2 className="font-display flex-1 text-base font-bold text-[var(--text)]">Threads</h2>
+      <ReorderableModules
+        group="modules:threads-drawer"
+        label="Threads drawer"
+        toggle={false}
+        rootClassName="flex min-h-0 flex-1 flex-col"
+        className="flex min-h-0 flex-1 flex-col"
+        moduleClassName={(id) =>
+          id === "list" ? "flex min-h-0 flex-1 flex-col" : "shrink-0"
+        }
+        modules={[
+          {
+            id: "header",
+            label: "Threads header",
+            node: (
+      <div className="px-3 pb-2 pt-safe lg:pt-3">
+        <ReorderableList
+          group="items:threads-header"
+          label="Threads header controls"
+          items={["title", "reorganise", "new", "close"]}
+          getId={(id) => id}
+          getLabel={(id) => id}
+          className="flex items-center gap-2"
+          moveButtons={false}
+          renderItem={(id) =>
+            id === "title" ? (
+              <h2 className="font-display text-base font-bold text-[var(--text)]">Threads</h2>
+            ) : id === "reorganise" ? (
+        <button
+          type="button"
+          aria-label="Reorganise threads"
+          aria-pressed={reorder.arranging}
+          title={
+            q
+              ? "Clear the search to reorganise"
+              : "Reorganise (or long-press a thread)"
+          }
+          disabled={Boolean(q)}
+          className={`rounded-full p-2 disabled:opacity-40 ${
+            reorder.arranging
+              ? "bg-[var(--accent)] text-[var(--on-accent)]"
+              : "text-[var(--dim)]"
+          }`}
+          onClick={() => reorder.setArranging(!reorder.arranging)}
+        >
+          <ArrowUpDown size={15} />
+        </button>
+            ) : id === "new" ? (
         <button
           type="button"
           aria-label="New chat"
@@ -288,6 +500,7 @@ function ChatSidebar({
         >
           <Plus size={15} /> New
         </button>
+            ) : (
         <button
           type="button"
           aria-label="Close thread sidebar"
@@ -296,7 +509,16 @@ function ChatSidebar({
         >
           <X size={16} />
         </button>
+            )
+          }
+        />
       </div>
+            ),
+          },
+          {
+            id: "search",
+            label: "Search threads",
+            node: (
       <div className="px-3 pb-2">
         <input
           aria-label="Search threads"
@@ -306,33 +528,74 @@ function ChatSidebar({
           className="w-full rounded-full border border-[var(--border)] bg-[var(--raised)] px-3 py-1.5 text-base text-[var(--text)] outline-none focus:border-[var(--accent)]"
         />
       </div>
-      <nav aria-label="Thread list" className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2">
+            ),
+          },
+          {
+            id: "list",
+            label: "Thread list",
+            node: (
+              <>
+      {reorder.arranging && (
+        <ReorderBar
+          label="threads"
+          hint="drag threads among their siblings"
+          onDone={() => reorder.setArranging(false)}
+        />
+      )}
+      <nav
+        aria-label="Thread list"
+        data-reorder-scroll
+        className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2"
+      >
         {roots.length === 0 ? (
           <p className="px-2 py-4 text-sm text-[var(--dim)]">
             No threads yet. Start one — it stays at the top here.
           </p>
         ) : (
-          roots.map((chat) => renderChat(chat, 0))
+          orderedRoots.map((chat) =>
+            renderChat(chat, 0, rootGroup, orderedRoots.map((c) => c.id)),
+          )
+        )}
+        {!reorder.arranging && roots.length > 0 && (
+          <p className="px-2 pt-3 text-[11px] text-[var(--dim)]">
+            Long-press a thread, or a drawer module heading, to reorganise.
+          </p>
         )}
       </nav>
-      {archivedCount > 0 && (
+              </>
+            ),
+          },
+          archivedCount > 0 && {
+            id: "archived",
+            label: "Archived toggle",
+            node: (
         <button
           type="button"
           aria-label={showArchived ? "Hide archived chats in sidebar" : "Show archived chats in sidebar"}
-          className="flex items-center gap-1.5 border-t border-[var(--border)] px-3 py-2 text-left text-xs text-[var(--dim)]"
+          className="flex w-full items-center gap-1.5 border-t border-[var(--border)] px-3 py-2 text-left text-xs text-[var(--dim)]"
           onClick={() => setShowArchived((v) => !v)}
         >
           <Archive size={13} />
           {showArchived ? "Hide" : "Show"} archived ({archivedCount})
         </button>
-      )}
+            ),
+          },
+        ]}
+      />
+      {reorder.dragClone}
     </aside>
   );
 }
 
 // ------------------------------------------------------------ chat list
 
-function ChatList({ onOpenSidebar }: { onOpenSidebar: () => void }) {
+function ChatList({
+  sidebarOpen,
+  onOpenSidebar,
+}: {
+  sidebarOpen: boolean;
+  onOpenSidebar: () => void;
+}) {
   const hub = useHub();
   const [filter, setFilter] = useState("");
   const [archiveFilter, setArchiveFilter] = useState<"active" | "archived" | "all">("active");
@@ -373,25 +636,42 @@ function ChatList({ onOpenSidebar }: { onOpenSidebar: () => void }) {
   );
   const visible = sort === "opened" ? chatOrder(filtered) : sortNodes(filtered, sort);
 
+  const archiveOptions = [
+    ["active", "Active"],
+    ["archived", `Archived (${all.filter((c) => c.archived).length})`],
+    ["all", "All incl. archived"],
+  ] as const;
+
   return (
-    <div>
-      <div className="mb-3 flex items-center gap-2">
-        <button
-          type="button"
-          aria-label="Open thread sidebar"
-          className="rounded-full border border-[var(--border)] p-2 text-[var(--text)] lg:hidden"
-          onClick={onOpenSidebar}
-        >
-          <PanelLeft size={16} />
-        </button>
+    <ReorderableModules
+      group="modules:chat-list"
+      label="All Chats"
+      className="flex flex-col gap-3"
+      modules={[
+        {
+          id: "toolbar",
+          label: "Toolbar",
+          node: (
+            <ReorderableList
+              group="items:chat-list-toolbar"
+              label="Chat toolbar"
+              items={["search", "view", "new", "threads"]}
+              getId={(id) => id}
+              getLabel={(id) => id}
+              className="flex flex-wrap items-center gap-2"
+              moveButtons={false}
+              renderItem={(id) =>
+                id === "search" ? (
         <input
           aria-label="Search chats"
           placeholder="Search chats…"
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
-          className="min-w-[9rem] flex-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-base text-[var(--text)] outline-none focus:border-[var(--accent)]"
+          className="w-[min(16rem,70vw)] rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-base text-[var(--text)] outline-none focus:border-[var(--accent)]"
         />
-        <ViewToggle view={view} onChange={setView} label="Chats" />
+                ) : id === "view" ? (
+                  <ViewToggle view={view} onChange={setView} label="Chats" />
+                ) : id === "new" ? (
         <button
           type="button"
           aria-label="New chat"
@@ -400,31 +680,53 @@ function ChatList({ onOpenSidebar }: { onOpenSidebar: () => void }) {
         >
           <Plus size={16} /> New chat
         </button>
-      </div>
-      <div className="mb-3 flex flex-wrap items-center gap-1.5">
-        <span className="flex gap-1.5" role="group" aria-label="Filter chats by archived">
-          {(
-            [
-              ["active", "Active"],
-              ["archived", `Archived (${all.filter((c) => c.archived).length})`],
-              ["all", "All incl. archived"],
-            ] as const
-          ).map(([value, label]) => (
-            <button
-              key={value}
-              type="button"
-              aria-label={`Show ${label.toLowerCase()} chats`}
-              aria-pressed={archiveFilter === value}
-              className={`rounded-full px-3 py-1 text-xs font-medium ${
-                archiveFilter === value
-                  ? "bg-[var(--text)] text-[var(--bg)]"
-                  : "border border-[var(--border)] text-[var(--dim)]"
-              }`}
-              onClick={() => setArchiveFilter(value)}
-            >
-              {label}
-            </button>
-          ))}
+                ) : (
+        <button
+          type="button"
+          aria-label="Open thread sidebar"
+          aria-expanded={sidebarOpen}
+          aria-controls="muse-threads-drawer"
+          title="Threads"
+          className="shrink-0 rounded-full border border-[var(--border)] p-2 text-[var(--text)] lg:hidden"
+          onClick={onOpenSidebar}
+        >
+          <PanelRight size={16} />
+        </button>
+                )
+              }
+            />
+          ),
+        },
+        {
+          id: "filters",
+          label: "Filters",
+          node: (
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span role="group" aria-label="Filter chats by archived">
+          <ReorderableList
+            group="items:chat-archive-filters"
+            label="Archive filters"
+            items={[...archiveOptions]}
+            getId={([value]) => value}
+            getLabel={([, label]) => label}
+            className="flex flex-wrap gap-1.5"
+            moveButtons={false}
+            renderItem={([value, label]) => (
+              <button
+                type="button"
+                aria-label={`Show ${label.toLowerCase()} chats`}
+                aria-pressed={archiveFilter === value}
+                className={`rounded-full px-3 py-1 text-xs font-medium ${
+                  archiveFilter === value
+                    ? "bg-[var(--text)] text-[var(--bg)]"
+                    : "border border-[var(--border)] text-[var(--dim)]"
+                }`}
+                onClick={() => setArchiveFilter(value)}
+              >
+                {label}
+              </button>
+            )}
+          />
         </span>
         <label className="ml-auto flex items-center gap-1.5 text-xs text-[var(--dim)]">
           Sort
@@ -441,7 +743,13 @@ function ChatList({ onOpenSidebar }: { onOpenSidebar: () => void }) {
           </select>
         </label>
       </div>
-      <div className="mb-3 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3">
+          ),
+        },
+        {
+          id: "sync",
+          label: "Two-way sync",
+          node: (
+      <div className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3">
         <div className="flex items-start gap-2">
           <Link2 size={16} className="mt-0.5 shrink-0" style={{ color: "var(--teal)" }} />
           <p className="min-w-0 flex-1 text-sm text-[var(--text)]">
@@ -459,7 +767,17 @@ function ChatList({ onOpenSidebar }: { onOpenSidebar: () => void }) {
             .
           </p>
         </div>
-        <div className="mt-2 flex flex-wrap gap-2">
+        <div className="mt-2">
+          <ReorderableList
+            group="items:chat-sync-actions"
+            label="Sync actions"
+            items={["sync", "message"]}
+            getId={(id) => id}
+            getLabel={(id) => id}
+            className="flex flex-wrap gap-2"
+            moveButtons={false}
+            renderItem={(id) =>
+              id === "sync" ? (
           <button
             type="button"
             aria-label="Sync all linked and peer chats both ways"
@@ -471,6 +789,7 @@ function ChatList({ onOpenSidebar }: { onOpenSidebar: () => void }) {
               <RefreshCw size={14} /> {syncAll.isPending ? "Syncing…" : "Sync chats"}
             </span>
           </button>
+              ) : (
           <button
             type="button"
             aria-label="Message another Muse"
@@ -482,6 +801,9 @@ function ChatList({ onOpenSidebar }: { onOpenSidebar: () => void }) {
               <Users size={14} /> Message a Muse
             </span>
           </button>
+              )
+            }
+          />
         </div>
         <p className="mt-1.5 text-xs text-[var(--dim)]">
           A Space can't reach Muse chats or other Muses directly, so your Muse
@@ -494,7 +816,7 @@ function ChatList({ onOpenSidebar }: { onOpenSidebar: () => void }) {
         </p>
         {peerOpen && (
           <form
-            className="mt-3 flex flex-wrap items-center gap-2"
+            className="mt-3"
             onSubmit={(e) => {
               e.preventDefault();
               if (!peerName.trim()) {
@@ -504,14 +826,25 @@ function ChatList({ onOpenSidebar }: { onOpenSidebar: () => void }) {
               startPeer.mutate(peerName.trim());
             }}
           >
+            <ReorderableList
+              group="items:chat-peer-actions"
+              label="Peer actions"
+              items={["name", "nyx", "open"]}
+              getId={(id) => id}
+              getLabel={(id) => id}
+              className="flex flex-wrap items-center gap-2"
+              moveButtons={false}
+              renderItem={(id) =>
+                id === "name" ? (
             <input
               {...FIELDS.startPeerChat.peer}
               aria-label="Name of the Muse or person to message"
               placeholder="Who? e.g. Nyx (Gem Quota's Muse)"
               value={peerName}
               onChange={(e) => setPeerName(e.target.value)}
-              className="min-w-[12rem] flex-1 rounded-full border border-[var(--border)] bg-[var(--raised)] px-4 py-2 text-base text-[var(--text)] outline-none focus:border-[var(--accent)]"
+              className="w-[min(18rem,75vw)] rounded-full border border-[var(--border)] bg-[var(--raised)] px-4 py-2 text-base text-[var(--text)] outline-none focus:border-[var(--accent)]"
             />
+                ) : id === "nyx" ? (
             <button
               type="button"
               aria-label="Message Nyx, Gem Quota's Muse"
@@ -521,6 +854,7 @@ function ChatList({ onOpenSidebar }: { onOpenSidebar: () => void }) {
             >
               Nyx · Gem Quota
             </button>
+                ) : (
             <button
               type="submit"
               aria-label="Open peer thread"
@@ -529,6 +863,9 @@ function ChatList({ onOpenSidebar }: { onOpenSidebar: () => void }) {
             >
               {startPeer.isPending ? "Opening…" : "Open thread"}
             </button>
+                )
+              }
+            />
             {peerError && (
               <p role="alert" className="w-full text-sm" style={{ color: "var(--danger)" }}>
                 {peerError}
@@ -537,12 +874,23 @@ function ChatList({ onOpenSidebar }: { onOpenSidebar: () => void }) {
           </form>
         )}
       </div>
-      <p className="mb-3 text-xs text-[var(--dim)]">
+          ),
+        },
+        {
+          id: "note",
+          label: "Chat note",
+          node: (
+      <p className="text-xs text-[var(--dim)]">
         ▶ opens a thread, ⓘ details (branches, history, sync), ⚙ edits incl.
-        archive. Long-press anywhere on a tile to drag it; long-press an edge
-        or corner to resize.
+        archive. Long-press a tile to drag it, then grab the resize handle
+        at its bottom-right corner and drag to resize.
       </p>
-      {visible.length === 0 ? (
+          ),
+        },
+        {
+          id: "content",
+          label: "Chats",
+          node: visible.length === 0 ? (
         <EmptyState
           title={archiveFilter === "archived" ? "No archived chats" : "No chats here yet"}
           body="Start one — Fast mode answers instantly, Agent mode hands the thread to your full Muse with memory, connectors and tools. Sync from Muse also pulls your real chat list in, and Fetch history imports a thread's real messages."
@@ -561,8 +909,10 @@ function ChatList({ onOpenSidebar }: { onOpenSidebar: () => void }) {
           onResize={(t, w, h) => tileActions.onResizeNode(t.node, w, h)}
           renderTile={(t) => <NodeTile node={t.node} w={t.w} h={t.h} view={view} />}
         />
-      )}
-    </div>
+      ),
+        },
+      ]}
+    />
   );
 }
 
@@ -582,10 +932,12 @@ function parsePayload(raw: string): Record<string, unknown> {
 function Conversation({
   chatId,
   title,
+  sidebarOpen,
   onOpenSidebar,
 }: {
   chatId: number;
   title: string;
+  sidebarOpen: boolean;
   onOpenSidebar: () => void;
 }) {
   const hub = useHub();
@@ -618,6 +970,7 @@ function Conversation({
     }
   });
   const [existingTitle, setExistingTitle] = useState("");
+  const [directChatId, setDirectChatId] = useState("");
   const [linkError, setLinkError] = useState("");
   const [confirmUnlink, setConfirmUnlink] = useState(false);
   const autoSyncRef = useRef(false);
@@ -760,6 +1113,30 @@ function Conversation({
     onError: (e) => setLinkError(e instanceof Error ? e.message : "Link failed."),
   });
 
+  // Direct link by chat id: no spawned agent task, no waiting. The
+  // main-chat agent can also call linkChatDirect itself once it knows
+  // the real chat's id — this field is the same path by hand.
+  const directLink = useMutation({
+    mutationFn: () =>
+      api.linkChatDirect({
+        nodeId: chatId,
+        chatId: directChatId.trim(),
+        linkedTitle: existingTitle.trim(),
+        note: "",
+      }),
+    onSuccess: (r) => {
+      if (r.ok) {
+        setLinkError("");
+        setDirectChatId("");
+        hub.notice("Linked — “Send to Muse” mode is on.");
+      } else {
+        setLinkError(r.error ?? "Direct link failed.");
+      }
+      invalidateThread();
+    },
+    onError: (e) => setLinkError(e instanceof Error ? e.message : "Direct link failed."),
+  });
+
   const unlink = useMutation({
     mutationFn: () => api.unlinkChat({ nodeId: chatId }),
     onSuccess: (r) => {
@@ -828,44 +1205,87 @@ function Conversation({
   let sawImported = false;
   let sawLiveAfterImported = false;
 
+  // Top bar stays on one line at phone width: fixed-size icon buttons,
+  // title truncates. Branch/Sync/Unlink are icon-only (aria-label +
+  // title carry the words).
+  const topBarIconBtn =
+    "grid h-9 w-8 shrink-0 place-items-center rounded-full border border-[var(--border)] text-[var(--text)] disabled:opacity-50 sm:w-9";
+
   return (
     // Fixed-height column (parent bounds it to the viewport): pinned top
     // bar, message list is the only scroller, pinned reply UI below.
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="shrink-0 border-b border-[var(--border)] bg-[var(--bg)] pb-2 pt-3">
-      <div className="flex flex-wrap items-center gap-2">
+      <ReorderableList
+        group="items:thread-topbar"
+        label="Thread top bar"
+        items={[
+          "menu",
+          "back",
+          "title",
+          "branch",
+          ...((linked || peer) || node ? ["sync-or-link"] : []),
+          ...(node && linked ? ["unlink"] : []),
+          ...(node ? ["details", "edit"] : []),
+          "threads",
+        ]}
+        allItems={[
+          "menu",
+          "back",
+          "title",
+          "branch",
+          "sync-or-link",
+          "unlink",
+          "details",
+          "edit",
+          "threads",
+        ]}
+        getId={(id) => id}
+        getLabel={(id) => id}
+        className="flex flex-nowrap items-center gap-1.5"
+        itemClassName={(id) =>
+          id === "title" ? "min-w-0 flex-1" : "shrink-0"
+        }
+        moveButtons={false}
+        renderItem={(id) =>
+          id === "menu" ? (
         <button
           type="button"
-          aria-label="Open thread sidebar"
-          className="rounded-full border border-[var(--border)] p-2 text-[var(--text)] lg:hidden"
-          onClick={onOpenSidebar}
+          aria-label="Open main menu"
+          aria-controls="muse-main-drawer"
+          title="Main menu"
+          className={`${topBarIconBtn} lg:hidden`}
+          onClick={hub.openDrawer}
         >
-          <PanelLeft size={16} />
+          <Menu size={16} />
         </button>
+          ) : id === "back" ? (
         <button
           type="button"
           aria-label="Back to chat list"
-          className="rounded-full border border-[var(--border)] p-2 text-[var(--text)]"
+          title="Back to chat list"
+          className={topBarIconBtn}
           onClick={() => hub.go("chat")}
         >
           <ArrowLeft size={16} />
         </button>
-        <h2 className="font-display min-w-0 flex-1 basis-32 truncate text-lg font-bold text-[var(--text)]">
+          ) : id === "title" ? (
+        <h2 className="font-display truncate text-lg font-bold text-[var(--text)]">
           {title}
         </h2>
+          ) : id === "branch" ? (
         <button
           type="button"
           aria-label={`Branch chat ${title}`}
-          className={ghostBtn}
+          title={branch.isPending ? "Branching…" : "Branch"}
+          className={topBarIconBtn}
           disabled={branch.isPending}
           onClick={() => branch.mutate(undefined)}
         >
-          <span className="flex items-center gap-1">
-            <GitBranch size={14} />
-            <span className="hidden min-[480px]:inline">Branch</span>
-          </span>
+          <GitBranch size={15} className={branch.isPending ? "pending-dot" : undefined} />
         </button>
-        {(linked || peer) && (
+          ) : id === "sync-or-link" ? (
+            linked || peer ? (
           <button
             type="button"
             aria-label={
@@ -873,19 +1293,14 @@ function Conversation({
                 ? `Sync with ${peerLabel}: deliver queued and check for replies`
                 : `Sync ${title} both ways with the real Muse chat`
             }
-            className={ghostBtn}
+            title={syncNow.isPending ? "Syncing…" : "Sync now"}
+            className={topBarIconBtn}
             disabled={syncNow.isPending}
             onClick={() => syncNow.mutate()}
           >
-            <span className="flex items-center gap-1">
-              <RefreshCw size={14} />
-              <span className="hidden min-[480px]:inline">
-                {syncNow.isPending ? "Syncing…" : "Sync now"}
-              </span>
-            </span>
+            <RefreshCw size={15} className={syncNow.isPending ? "pending-dot" : undefined} />
           </button>
-        )}
-        {node && !linked && !peer && (
+            ) : node ? (
           <button
             type="button"
             aria-label={
@@ -894,7 +1309,8 @@ function Conversation({
                 : `Link ${title} to a real Muse chat for two-way sync`
             }
             aria-expanded={linkOpen}
-            className="flex items-center gap-1 rounded-full px-3 py-1.5 text-sm font-semibold text-white"
+            title={linkPending ? "Linking…" : linkFailed ? "Retry link" : "Link"}
+            className="flex h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-3 text-sm font-semibold text-white"
             style={{ background: "var(--teal)" }}
             onClick={() => setLinkOpen((v) => !v)}
           >
@@ -906,46 +1322,66 @@ function Conversation({
               {linkPending ? "Linking…" : "Link"}
             </span>
           </button>
-        )}
-        {node && linked && (
+            ) : null
+          ) : id === "unlink" ? (
           <button
             type="button"
             aria-label={`Unlink ${title} from the real Muse chat ${linkedTitle}`}
             aria-expanded={confirmUnlink}
-            className={ghostBtn}
+            title="Unlink"
+            className={topBarIconBtn}
             disabled={unlink.isPending}
             onClick={() => setConfirmUnlink((v) => !v)}
           >
-            <span className="flex items-center gap-1">
-              <Unlink size={14} />
-              <span className="hidden min-[480px]:inline">Unlink</span>
-            </span>
+            <Unlink size={15} className={unlink.isPending ? "pending-dot" : undefined} />
           </button>
-        )}
-        {node && (
-          <>
+          ) : id === "details" && node ? (
             <button
               type="button"
               aria-label={`Details for chat ${title}`}
-              className="rounded-full border border-[var(--border)] p-2 text-[var(--text)]"
+              title="Details"
+              className={topBarIconBtn}
               onClick={() => hub.openNode(node)}
             >
               <Info size={15} />
             </button>
+          ) : id === "edit" && node ? (
             <button
               type="button"
               aria-label={`Edit chat ${title}`}
-              className="rounded-full border border-[var(--border)] p-2 text-[var(--text)]"
+              title="Edit"
+              className={topBarIconBtn}
               onClick={() => hub.editNode(node)}
             >
               <Settings size={15} />
             </button>
-          </>
-        )}
-      </div>
+          ) : (
+        <button
+          type="button"
+          aria-label="Open thread sidebar"
+          aria-expanded={sidebarOpen}
+          aria-controls="muse-threads-drawer"
+          title="Threads"
+          className={`${topBarIconBtn} lg:hidden`}
+          onClick={onOpenSidebar}
+        >
+          <PanelRight size={16} />
+        </button>
+          )
+        }
+      />
 
-      {parentChat && (
-        <p className="mt-2 flex items-center gap-1.5 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--dim)]">
+      <ReorderableModules
+        group="modules:thread-top"
+        label="Thread panels"
+        toggle={false}
+        className="mt-2 flex flex-col gap-2"
+        modules={[
+          parentChat && {
+            id: "parent",
+            label: "Branched from",
+            node: (
+        <p className="flex items-center gap-1.5 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--dim)]">
           <GitBranch size={14} className="text-[var(--accent)]" />
           Branched from
           <button
@@ -957,9 +1393,13 @@ function Conversation({
             {parentChat.title}
           </button>
         </p>
-      )}
-      {node && (linked || peer) && (
-        <p className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-[var(--dim)]">
+            ),
+          },
+          node && (linked || peer) && {
+            id: "link-status",
+            label: "Link status",
+            node: (
+        <p className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--dim)]">
           {peer ? <Users size={13} /> : <Link2 size={13} />}
           <span>
             {peer
@@ -974,9 +1414,13 @@ function Conversation({
             {importedCount ? ` ${importedCount} imported messages.` : ""}
           </span>
         </p>
-      )}
-      {node && !linked && !peer && (
-        <p className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-[var(--dim)]">
+            ),
+          },
+          node && !linked && !peer && {
+            id: "local-status",
+            label: "Local-only status",
+            node: (
+        <p className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--dim)]">
           <Unlink size={13} />
           <span>
             {linkPending
@@ -989,9 +1433,13 @@ function Conversation({
               : ""}
           </span>
         </p>
-      )}
-      {node && linked && confirmUnlink && (
-        <div className="mt-2 flex flex-wrap items-center gap-2 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3 py-2">
+            ),
+          },
+          node && linked && confirmUnlink && {
+            id: "unlink",
+            label: "Unlink confirm",
+            node: (
+        <div className="flex flex-wrap items-center gap-2 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3 py-2">
           <p className="min-w-0 flex-1 text-sm text-[var(--text)]">
             Unlink from “{linkedTitle}”? The real chat stays in Muse; this
             thread goes local-only and queued messages won't send.
@@ -1015,9 +1463,13 @@ function Conversation({
             Keep linked
           </button>
         </div>
-      )}
-      {node && !linked && !peer && linkOpen && (
-        <div className="mt-2 max-h-[45dvh] overflow-y-auto overscroll-contain rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3">
+            ),
+          },
+          node && !linked && !peer && linkOpen && {
+            id: "link-panel",
+            label: "Link panel",
+            node: (
+        <div className="max-h-[45dvh] overflow-y-auto overscroll-contain rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3">
           <p className="text-sm font-semibold text-[var(--text)]">
             Link “{title}” to a real Muse chat
           </p>
@@ -1030,6 +1482,11 @@ function Conversation({
             sync. Messages already in this thread stay here; they aren't sent
             anywhere by linking.
           </p>
+          {linkError && (
+            <p role="alert" className="mt-2 text-sm" style={{ color: "var(--danger)" }}>
+              {linkError}
+            </p>
+          )}
           {linkPending ? (
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <p className="min-w-0 flex-1 text-sm text-[var(--text)]">
@@ -1049,6 +1506,11 @@ function Conversation({
               >
                 {unlink.isPending ? "Cancelling…" : "Cancel link"}
               </button>
+              <p className="w-full text-xs text-[var(--dim)]">
+                Stuck? Cancel, then use “Link by id” — or tell Gang in
+                the main chat “link hub thread {chatId} to the Muse chat”
+                and he links it directly, no agent task needed.
+              </p>
             </div>
           ) : (
             <>
@@ -1065,8 +1527,7 @@ function Conversation({
                   {requestLink.isPending ? "Starting…" : "New real side chat"}
                 </button>
                 <span className="self-center text-xs text-[var(--dim)]">
-                  Your agent creates it titled “{title}” and seeds it with this
-                  thread's context.
+                  Your agent creates it titled “{title}” and links it here.
                 </span>
               </div>
               <form
@@ -1105,18 +1566,52 @@ function Conversation({
                   Your agent finds that exact chat — if it's ambiguous or
                   missing, the link fails with the reason rather than guessing.
                   If it already has a thread in this hub, this thread merges
-                  into it (messages move, nothing lost) and its history imports.
+                  into it (messages move, nothing lost).
+                </p>
+              </form>
+              <form
+                className="mt-3 flex flex-wrap items-center gap-2 border-t border-[var(--border)] pt-3"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!directChatId.trim()) {
+                    setLinkError("Paste the real chat's id first — or ask Gang in the main chat to link this thread directly.");
+                    return;
+                  }
+                  directLink.mutate();
+                }}
+              >
+                <input
+                  {...FIELDS.linkChatDirect.chatId}
+                  aria-label="Real Muse chat id to link directly"
+                  placeholder="Real chat id (direct link)…"
+                  value={directChatId}
+                  onChange={(e) => setDirectChatId(e.target.value)}
+                  className="min-w-[12rem] flex-1 rounded-full border border-[var(--border)] bg-[var(--raised)] px-4 py-2 text-base text-[var(--text)] outline-none focus:border-[var(--accent)]"
+                />
+                <button
+                  type="submit"
+                  aria-label="Link directly using this chat id"
+                  className={ghostBtn}
+                  disabled={directLink.isPending}
+                >
+                  <span className="flex items-center gap-1.5">
+                    <Link2 size={14} /> {directLink.isPending ? "Linking…" : "Link by id"}
+                  </span>
+                </button>
+                <p className="w-full text-xs text-[var(--dim)]">
+                  No agent task needed. Easiest path if the buttons above
+                  fail: in the main chat, tell Gang “link hub thread {chatId}{" "}
+                  to the Muse chat” — he looks up the real chat's id and
+                  links it directly. This thread is hub node {chatId}.
                 </p>
               </form>
             </>
           )}
-          {linkError && (
-            <p role="alert" className="mt-2 text-sm" style={{ color: "var(--danger)" }}>
-              {linkError}
-            </p>
-          )}
         </div>
-      )}
+            ),
+          },
+        ]}
+      />
       </div>
 
       {/* Only this region scrolls, between the pinned bars. */}
@@ -1131,15 +1626,29 @@ function Conversation({
             el.scrollHeight - el.scrollTop - el.clientHeight < 160;
         }}
       >
-        {workItems.length > 0 && (
-          <WorkTracker
-            items={workItems}
-            open={workOpen}
-            onToggle={() => setWorkOpen((v) => !v)}
-            chatId={chatId}
-            onChanged={invalidateThread}
-          />
-        )}
+        <ReorderableModules
+          group="modules:thread-scroll"
+          label="Thread"
+          toggle={false}
+          className="flex flex-col gap-3"
+          modules={[
+            workItems.length > 0 && {
+              id: "work",
+              label: "Work tracker",
+              node: (
+                <WorkTracker
+                  items={workItems}
+                  open={workOpen}
+                  onToggle={() => setWorkOpen((v) => !v)}
+                  chatId={chatId}
+                  onChanged={invalidateThread}
+                />
+              ),
+            },
+            {
+              id: "messages",
+              label: "Messages",
+              node: (
         <div className="flex flex-col gap-3">
         {thread.isPending && <p className="text-sm text-[var(--dim)]">Loading thread…</p>}
         {messages.length === 0 && !thread.isPending && (
@@ -1183,11 +1692,35 @@ function Conversation({
           );
         })}
         </div>
+              ),
+            },
+          ]}
+        />
       </div>
 
       {/* Pinned reply UI: mode controls, input and send always reachable. */}
       <div className="shrink-0 border-t border-[var(--border)] bg-[var(--bg)] pt-2">
-        <div className="mb-2 flex flex-wrap items-center gap-2" role="group" aria-label="Chat mode">
+        <ReorderableModules
+          group="modules:composer"
+          label="Composer"
+          toggle={false}
+          className="flex flex-col gap-2"
+          modules={[
+            {
+              id: "mode",
+              label: "Chat mode",
+              node: (
+        <div role="group" aria-label="Chat mode">
+          <ReorderableList
+            group="items:composer-modes"
+            label="Chat modes"
+            items={["fast", "agent", "sync-or-link", "hint"]}
+            getId={(id) => id}
+            getLabel={(id) => id}
+            className="flex flex-wrap items-center gap-2"
+            moveButtons={false}
+            renderItem={(id) =>
+              id === "fast" ? (
           <button
             type="button"
             aria-label="Fast mode: instant model reply, no tools"
@@ -1204,6 +1737,7 @@ function Conversation({
           >
             <Zap size={14} /> Fast
           </button>
+              ) : id === "agent" ? (
           <button
             type="button"
             aria-label="Agent mode: full Muse with memory, connectors, tools and space editing"
@@ -1220,7 +1754,8 @@ function Conversation({
           >
             <Bot size={14} /> Agent
           </button>
-          {(linked || peer) && (
+              ) : id === "sync-or-link" ? (
+                linked || peer ? (
             <button
               type="button"
               aria-label={
@@ -1239,8 +1774,7 @@ function Conversation({
               {peer ? <Users size={14} /> : <Link2 size={14} />}
               {peer ? `Send to ${peerLabel}` : "Send to Muse"}
             </button>
-          )}
-          {node && !linked && !peer && (
+                ) : node ? (
             <button
               type="button"
               aria-label={
@@ -1256,7 +1790,8 @@ function Conversation({
               <Link2 size={14} />
               {linkPending ? "Linking…" : "Link for Send to Muse"}
             </button>
-          )}
+                ) : null
+              ) : (
           <span className="text-xs text-[var(--dim)]">
             {mode === "fast"
               ? "Instant reply in this hub only — no tools, memory or edits."
@@ -1266,12 +1801,25 @@ function Conversation({
                   ? `Queues here, your agent delivers to ${peerLabel} and confirms; replies import on sync.`
                   : "Queues here, your agent delivers into the real chat and imports the reply. Fast/Agent stay in this hub."}
           </span>
+              )
+            }
+          />
         </div>
-        {error && (
-          <p role="alert" className="mb-2 text-sm" style={{ color: "var(--danger)" }}>
-            {error}
-          </p>
-        )}
+              ),
+            },
+            error && {
+              id: "error",
+              label: "Composer error",
+              node: (
+                <p role="alert" className="text-sm" style={{ color: "var(--danger)" }}>
+                  {error}
+                </p>
+              ),
+            },
+            {
+              id: "input",
+              label: "Message input",
+              node: (
         <form
           className="flex items-end gap-2"
           onSubmit={(e) => {
@@ -1283,6 +1831,17 @@ function Conversation({
             send.mutate();
           }}
         >
+          <ReorderableList
+            group="items:composer-input"
+            label="Composer input controls"
+            items={["message", "handoff", "send"]}
+            getId={(id) => id}
+            getLabel={(id) => id}
+            className="flex items-end gap-2"
+            itemClassName="shrink-0"
+            moveButtons={false}
+            renderItem={(id) =>
+              id === "message" ? (
           <textarea
             {...FIELDS.sendMessage.text}
             aria-label="Message Muse"
@@ -1290,8 +1849,9 @@ function Conversation({
             value={text}
             onChange={(e) => setText(e.target.value)}
             rows={2}
-            className="min-w-0 flex-1 resize-none rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-base text-[var(--text)] outline-none focus:border-[var(--accent)]"
+            className="w-[min(34rem,62vw)] resize-none rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-base text-[var(--text)] outline-none focus:border-[var(--accent)]"
           />
+              ) : id === "handoff" ? (
           <button
             type="button"
             aria-label="Hand off this instruction to Gang for the Muse main chat"
@@ -1302,6 +1862,7 @@ function Conversation({
           >
             <CornerUpRight size={18} />
           </button>
+              ) : (
           <button
             type="submit"
             aria-label="Send message"
@@ -1310,7 +1871,17 @@ function Conversation({
           >
             <Send size={18} />
           </button>
+              )
+            }
+          />
         </form>
+              ),
+            },
+            (handoff.isPending || send.isPending) && {
+              id: "status",
+              label: "Composer status",
+              node: (
+                <>
         {handoff.isPending && (
           <p className="mt-1 text-xs text-[var(--dim)]">Creating tracked main-chat handoff…</p>
         )}
@@ -1323,6 +1894,11 @@ function Conversation({
                 : "Muse is replying…"}
           </p>
         )}
+                </>
+              ),
+            },
+          ]}
+        />
       </div>
     </div>
   );
@@ -1334,38 +1910,6 @@ function Conversation({
 // accepted proposals, sync deliveries. Rows are created when work is
 // dispatched and updated by the agent via reportWork, so status here is
 // reported state, not a guess.
-
-const WORK_META: Record<
-  WorkItem["status"],
-  { label: string; color: string; pulse?: boolean }
-> = {
-  queued: { label: "queued", color: "var(--dim)" },
-  working: { label: "working", color: "var(--accent)", pulse: true },
-  blocked: { label: "blocked", color: "var(--danger)" },
-  done: { label: "done", color: "var(--teal)" },
-  failed: { label: "failed", color: "var(--danger)" },
-  proposed: { label: "proposed — your call", color: "var(--accent)" },
-  accepted: { label: "accepted", color: "var(--teal)" },
-  denied: { label: "denied", color: "var(--dim)" },
-  cancelled: { label: "cancelled", color: "var(--dim)" },
-};
-
-export function WorkStatusChip({ status }: { status: WorkItem["status"] }) {
-  const meta = WORK_META[status];
-  return (
-    <span
-      className="font-mono2 inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-px text-[10px] font-semibold uppercase tracking-wide"
-      style={{ color: meta.color, borderColor: meta.color }}
-    >
-      <span
-        aria-hidden
-        className={`inline-block h-1.5 w-1.5 rounded-full ${meta.pulse ? "pending-dot" : ""}`}
-        style={{ background: "currentColor" }}
-      />
-      {meta.label}
-    </span>
-  );
-}
 
 function WorkTracker({
   items,
@@ -1381,15 +1925,11 @@ function WorkTracker({
   onChanged: () => void;
 }) {
   const hub = useHub();
+  const [expandedId, setExpandedId] = useState<number | null>(null);
   const active = items.filter(
     (w) => ["working", "queued", "blocked", "proposed", "accepted"].includes(w.status),
   );
   const finished = items.filter((w) => !active.includes(w));
-  const manage = useMutation({
-    mutationFn: (args: { id: number; priority?: "low" | "normal" | "high" | "urgent"; status?: "queued" | "working" | "blocked" | "cancelled" }) => api.manageWorkItem(args),
-    onSuccess: onChanged,
-    onError: (e) => hub.notice(e instanceof Error ? e.message : "Task update failed."),
-  });
   const clear = useMutation({
     mutationFn: () => api.clearFinishedWork({ nodeId: chatId }),
     onSuccess: (r) => {
@@ -1398,54 +1938,7 @@ function WorkTracker({
     },
     onError: (e) => hub.notice(e instanceof Error ? e.message : "Couldn't clear work."),
   });
-  const row = (w: WorkItem) => (
-    <li key={w.id} className="flex items-start gap-2 py-1.5">
-      <WorkStatusChip status={w.status} />
-      <span className="min-w-0 flex-1">
-        <span className="block truncate text-sm font-medium text-[var(--text)]">
-          {w.title}
-        </span>
-        {w.detail && (
-          <span className="block text-xs leading-snug text-[var(--dim)]">{w.detail}</span>
-        )}
-        <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] text-[var(--dim)]">
-          <span>{w.priority} priority</span>
-          {w.parentKey && <span>↳ {w.parentKey}</span>}
-          {w.dueAt && <span>due {w.dueAt}</span>}
-          {w.tags.length > 0 && <span>{w.tags.join(" · ")}</span>}
-        </span>
-        {(w.progress > 0 || w.status === "working") && (
-          <span className="mt-1 block h-1 overflow-hidden rounded-full bg-[var(--raised)]">
-            <span className="block h-full rounded-full bg-[var(--accent)]" style={{ width: `${w.progress}%` }} />
-          </span>
-        )}
-        {w.evidence && w.evidence !== w.detail && (
-          <span className="mt-1 block whitespace-pre-wrap text-[11px] text-[var(--dim)]">Evidence: {w.evidence}</span>
-        )}
-      </span>
-      <span className="flex shrink-0 flex-col items-end gap-1">
-        <span className="font-mono2 text-[10px] text-[var(--dim)]">{timeAgo(w.updatedAt)}</span>
-        {active.includes(w) && (
-          <span className="flex gap-1">
-            <button
-              type="button"
-              aria-label={`Raise priority for ${w.title}`}
-              className="rounded-full border border-[var(--border)] px-2 py-0.5 text-[10px] text-[var(--dim)] disabled:opacity-40"
-              disabled={manage.isPending || w.priority === "urgent"}
-              onClick={() => manage.mutate({ id: w.id, priority: w.priority === "low" ? "normal" : w.priority === "normal" ? "high" : "urgent" })}
-            >Priority ↑</button>
-            <button
-              type="button"
-              aria-label={`Stop tracking task ${w.title}`}
-              className="rounded-full border border-[var(--border)] px-2 py-0.5 text-[10px] text-[var(--danger)] disabled:opacity-40"
-              disabled={manage.isPending}
-              onClick={() => manage.mutate({ id: w.id, status: "cancelled" })}
-            >Stop tracking</button>
-          </span>
-        )}
-      </span>
-    </li>
-  );
+  const shown = [...active, ...finished].slice(0, 12);
   return (
     <section
       aria-label="Tracked work in this thread"
@@ -1490,9 +1983,31 @@ function WorkTracker({
         </button>
       </div>
       {open && (
-        <ul className="mt-1 divide-y divide-[var(--border)]/60">
-          {[...active, ...finished].slice(0, 12).map(row)}
-        </ul>
+        <div className="mt-2">
+          <ReorderableList
+            group={`items:work-thread-${chatId}`}
+            label="Tracked work in this thread"
+            items={shown}
+            allItems={[...active, ...finished]}
+            getId={(w) => String(w.id)}
+            getLabel={(w) => w.title}
+            newFirst
+            renderItem={(w) => (
+              <WorkItemCard
+                work={w}
+                expanded={expandedId === w.id}
+                onToggle={() =>
+                  setExpandedId((cur) => (cur === w.id ? null : w.id))
+                }
+                onChanged={onChanged}
+                showThreadAction={false}
+              />
+            )}
+          />
+          <p className="mt-2 text-[11px] text-[var(--dim)]">
+            Tap a work item to expand it here. Long-press to reorganise.
+          </p>
+        </div>
       )}
     </section>
   );
@@ -1568,13 +2083,25 @@ function MessageBubble({
         ) : (
           <WorkCard message={m} onDone={onCardDone} />
         )}
-        <span className="flex items-center">
-          <BranchButton onBranch={onBranch} branching={branching} />
-          <CopyButton
-            text={detail ? `${title}\n\n${detail}` : title}
-            label={`Copy ${m.kind === "work" ? "work proposal" : "questionnaire"} ${title}`}
-          />
-        </span>
+        <ReorderableList
+          group="items:message-actions"
+          label="Message actions"
+          items={["branch", "copy"]}
+          getId={(id) => id}
+          getLabel={(id) => id}
+          className="flex items-center"
+          moveButtons={false}
+          renderItem={(id) =>
+            id === "branch" ? (
+              <BranchButton onBranch={onBranch} branching={branching} />
+            ) : (
+              <CopyButton
+                text={detail ? `${title}\n\n${detail}` : title}
+                label={`Copy ${m.kind === "work" ? "work proposal" : "questionnaire"} ${title}`}
+              />
+            )
+          }
+        />
       </div>
     );
   }
@@ -1635,15 +2162,31 @@ function MessageBubble({
           {m.state === "failed" ? " · failed" : ""}
         </p>
       </div>
-      <span className={`flex items-center ${mine ? "justify-end" : ""}`}>
-        <BranchButton onBranch={onBranch} branching={branching} />
-        {m.state !== "pending" && m.body && (
-          <CopyButton
-            text={m.body}
-            label={`Copy message from ${mine ? "you" : sender || "Muse"}`}
-          />
-        )}
-      </span>
+      <div className={mine ? "flex justify-end" : ""}>
+        <ReorderableList
+          group="items:message-actions"
+          label="Message actions"
+          items={[
+            "branch",
+            ...(m.state !== "pending" && m.body ? ["copy"] : []),
+          ]}
+          allItems={["branch", "copy"]}
+          getId={(id) => id}
+          getLabel={(id) => id}
+          className="flex items-center"
+          moveButtons={false}
+          renderItem={(id) =>
+            id === "branch" ? (
+              <BranchButton onBranch={onBranch} branching={branching} />
+            ) : (
+              <CopyButton
+                text={m.body}
+                label={`Copy message from ${mine ? "you" : sender || "Muse"}`}
+              />
+            )
+          }
+        />
+      </div>
       <span className="sr-only">Thread {chatId}</span>
     </div>
   );
@@ -1749,10 +2292,18 @@ function QuestionnaireCard({
           respond.mutate();
         }}
       >
-        {questions.map((q) => {
-          const value = answered ? savedAnswers[q.id] : answers[q.id];
-          return (
-            <fieldset key={q.id} disabled={answered || respond.isPending}>
+        <ReorderableList
+          group={`items:questionnaire-${message.id}`}
+          label={`Questions in ${title}`}
+          items={questions}
+          getId={(q) => q.id}
+          getLabel={(q) => q.label}
+          className="flex flex-col gap-3"
+          moveButtons={false}
+          renderItem={(q) => {
+            const value = answered ? savedAnswers[q.id] : answers[q.id];
+            return (
+            <fieldset disabled={answered || respond.isPending}>
               <legend className="mb-1 text-sm font-medium text-[var(--text)]">
                 {q.label}
                 {q.required ? " *" : ""}
@@ -1767,10 +2318,17 @@ function QuestionnaireCard({
                 />
               )}
               {q.type === "choice" && (
-                <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label={q.label}>
-                  {(q.options ?? []).map((opt) => (
+                <div role="radiogroup" aria-label={q.label}>
+                  <ReorderableList
+                    group={`items:q-options-${message.id}-${q.id}`}
+                    label={`Options for ${q.label}`}
+                    items={(q.options ?? []).map((opt, i) => ({ opt, i }))}
+                    getId={({ opt, i }) => `${i}:${opt}`}
+                    getLabel={({ opt }) => opt}
+                    className="flex flex-wrap gap-1.5"
+                    moveButtons={false}
+                    renderItem={({ opt }) => (
                     <button
-                      key={opt}
                       type="button"
                       role="radio"
                       aria-checked={value === opt}
@@ -1784,16 +2342,24 @@ function QuestionnaireCard({
                     >
                       {opt}
                     </button>
-                  ))}
+                    )}
+                  />
                 </div>
               )}
               {q.type === "multi" && (
-                <div className="flex flex-wrap gap-1.5" role="group" aria-label={q.label}>
-                  {(q.options ?? []).map((opt) => {
-                    const chosen = Array.isArray(value) && value.includes(opt);
-                    return (
+                <div role="group" aria-label={q.label}>
+                  <ReorderableList
+                    group={`items:q-options-${message.id}-${q.id}`}
+                    label={`Options for ${q.label}`}
+                    items={(q.options ?? []).map((opt, i) => ({ opt, i }))}
+                    getId={({ opt, i }) => `${i}:${opt}`}
+                    getLabel={({ opt }) => opt}
+                    className="flex flex-wrap gap-1.5"
+                    moveButtons={false}
+                    renderItem={({ opt }) => {
+                      const chosen = Array.isArray(value) && value.includes(opt);
+                      return (
                       <button
-                        key={opt}
                         type="button"
                         aria-pressed={chosen}
                         aria-label={`${q.label}: ${opt}`}
@@ -1814,8 +2380,9 @@ function QuestionnaireCard({
                       >
                         {opt}
                       </button>
-                    );
-                  })}
+                      );
+                    }}
+                  />
                 </div>
               )}
               {q.type === "scale" && (
@@ -1840,8 +2407,9 @@ function QuestionnaireCard({
                 </div>
               )}
             </fieldset>
-          );
-        })}
+            );
+          }}
+        />
         {error && (
           <p role="alert" className="text-sm" style={{ color: "var(--danger)" }}>
             {error}
@@ -1949,20 +2517,31 @@ function WorkCard({ message, onDone }: { message: ThreadMessage; onDone: () => v
               {error}
             </p>
           )}
-          <div className="flex gap-2">
+          <ReorderableList
+            group="items:work-card-actions"
+            label="Work proposal actions"
+            items={["accept", "deny"]}
+            getId={(id) => id}
+            getLabel={(id) => id}
+            className="flex gap-2"
+            itemClassName="flex-1"
+            moveButtons={false}
+            renderItem={(id) =>
+              id === "accept" ? (
             <button
               type="button"
               aria-label={`Accept work: ${title}`}
-              className="flex flex-1 items-center justify-center gap-1.5 rounded-full bg-[var(--teal)] px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
+              className="flex w-full items-center justify-center gap-1.5 rounded-full bg-[var(--teal)] px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
               disabled={respond.isPending}
               onClick={() => respond.mutate("accept")}
             >
               <Check size={16} /> Accept
             </button>
+              ) : (
             <button
               type="button"
               aria-label={`Deny work: ${title}`}
-              className="flex flex-1 items-center justify-center gap-1.5 rounded-full border border-[var(--danger)] px-4 py-2.5 text-sm font-semibold disabled:opacity-50"
+              className="flex w-full items-center justify-center gap-1.5 rounded-full border border-[var(--danger)] px-4 py-2.5 text-sm font-semibold disabled:opacity-50"
               style={{ color: "var(--danger)" }}
               disabled={respond.isPending}
               onClick={() => {
@@ -1975,7 +2554,9 @@ function WorkCard({ message, onDone }: { message: ThreadMessage; onDone: () => v
             >
               <X size={16} /> {denying ? "Confirm deny" : "Deny"}
             </button>
-          </div>
+              )
+            }
+          />
         </div>
       )}
     </article>

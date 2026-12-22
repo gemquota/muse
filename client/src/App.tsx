@@ -11,7 +11,9 @@ import {
   History,
   Link2,
   Menu,
+  MessageCircle,
   Pin,
+  Plus,
   Play,
   Search,
   Settings,
@@ -24,13 +26,26 @@ import {
 import { SafeAreaTopScrim, fileToBase64 } from "@hatch/space-sdk/client";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
-
-const FIELDS = actionFields<typeof Actions>();
 import { api } from "./api";
-import { ChatSection } from "./chat";
+import { ChatSection, isChannelChat, isMainChat, peerOf } from "./chat";
+import { MainDrawer, drawerActiveSection } from "./drawer";
 import { FilesSection } from "./files";
-import { FeedRow, FeedSection, HomeSection, KindSection, OrganiseSection } from "./sections";
-import { FolderPicker, FolderTree, NodeRow } from "./tree";
+import {
+  ChannelsSection,
+  FeedRow,
+  FeedSection,
+  HomeSection,
+  KindSection,
+  MainChatSection,
+  NetworkSection,
+  NodeRows,
+  OrganiseSection,
+  SettingsSection,
+  SideChatsSection,
+  WorkSection,
+} from "./sections";
+import { FolderPicker } from "./tree";
+import { ReorderableList, ReorderableModules } from "./layout";
 import { launchState } from "./tiles";
 import {
   Chip,
@@ -62,6 +77,8 @@ import {
   type State,
 } from "./shared";
 
+const FIELDS = actionFields<typeof Actions>();
+
 // ------------------------------------------------- place-keeping + updates
 //
 // The shell reloads this space whenever it is updated, which used to drop
@@ -74,7 +91,11 @@ const NAV_KEY = "muse-hub-nav-v1";
 const SEEN_KEY = "muse-hub-seen-v1";
 const SECTION_IDS: Section[] = [
   "home",
+  "main-chat",
   "chat",
+  "side-chats",
+  "network",
+  "channels",
   "spaces",
   "feed",
   "ideas",
@@ -83,6 +104,8 @@ const SECTION_IDS: Section[] = [
   "library",
   "files",
   "organise",
+  "work",
+  "settings",
 ];
 
 interface PersistedNav {
@@ -200,7 +223,7 @@ export function App() {
   >(null);
   const [query, setQuery] = useState(restored?.query ?? "");
   const [toast, setToast] = useState<{ id: number; msg: string } | null>(null);
-  const [moreOpen, setMoreOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
 
   const navRef = useRef<PersistedNav>(
     restored ?? {
@@ -217,6 +240,7 @@ export function App() {
   const sawStateRef = useRef(false);
   const validatedRef = useRef(false);
   const errorToastedRef = useRef(false);
+  const autoSyncCheckedRef = useRef(false);
   const [initialSeen] = useState<string | null>(() => storageGet(SEEN_KEY));
   const seenRef = useRef<string | null>(initialSeen);
 
@@ -260,6 +284,16 @@ export function App() {
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => window.removeEventListener("scroll", onScroll);
   }, []);
+
+  // Escape closes the phone drawer overlay (desktop rail stays put).
+  useEffect(() => {
+    if (!drawerOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setDrawerOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [drawerOpen]);
 
   // First data after launch: drop restored ids that no longer exist and
   // put the scroll back where it was (chat threads scroll to their end).
@@ -332,6 +366,27 @@ export function App() {
     }
   }, [stateQuery.error, state, showNotice]);
 
+  // Automatic catalog sync: once per open, ask the server to start the
+  // agent inventory if the catalog is over a day old (it throttles and
+  // no-ops when fresh/pending). Manual path stays in Settings; a daily
+  // schedule covers days the hub never opens. Silent unless it starts.
+  useEffect(() => {
+    if (!state || autoSyncCheckedRef.current) return;
+    autoSyncCheckedRef.current = true;
+    void api
+      .autoSyncIfStale({})
+      .then((r) => {
+        if (r.started) {
+          showNotice("Catalog was over a day old — syncing from Muse in the background.");
+          refresh();
+        }
+      })
+      .catch(() => {
+        // No agent authority (other collaborator) or transient failure:
+        // automatic sync simply doesn't run from this device.
+      });
+  }, [state, showNotice, refresh]);
+
   const hub: Hub | null = state
     ? {
         state,
@@ -343,14 +398,16 @@ export function App() {
           if (folderId !== undefined) setOpenFolderId(folderId);
           if (next !== "chat") setChatId(null);
           setQuery("");
-          setMoreOpen(false);
+          setDrawerOpen(false);
           window.scrollTo(0, 0);
         },
+        openDrawer: () => setDrawerOpen(true),
         openChat: (id) => {
           navRef.current = { ...navRef.current, scrollY: 0 };
           setSection("chat");
           setChatId(id);
           setQuery("");
+          setDrawerOpen(false);
           window.scrollTo(0, 0);
           // Keep just-opened chats at the top of the sidebar across
           // reloads and background syncs.
@@ -360,17 +417,27 @@ export function App() {
             .catch(() => {});
         },
         openNode: (node) => {
+          setDrawerOpen(false);
           setDetailMode("info");
           setDetailNodeId(node.id);
         },
         editNode: (node) => {
+          setDrawerOpen(false);
           setDetailMode("edit");
           setDetailNodeId(node.id);
         },
-        createIn: (kind, folderId) =>
-          setCreating({ kind, folderId: folderId ?? null }),
-        createFolderIn: (parentId) => setFolderSheet({ mode: "create", parentId }),
-        editFolder: (folder) => setFolderSheet({ mode: "edit", folder }),
+        createIn: (kind, folderId) => {
+          setDrawerOpen(false);
+          setCreating({ kind, folderId: folderId ?? null });
+        },
+        createFolderIn: (parentId) => {
+          setDrawerOpen(false);
+          setFolderSheet({ mode: "create", parentId });
+        },
+        editFolder: (folder) => {
+          setDrawerOpen(false);
+          setFolderSheet({ mode: "edit", folder });
+        },
         notice: showNotice,
         refresh,
       }
@@ -434,6 +501,18 @@ export function App() {
   // scrolling message list, pinned reply UI. The page itself doesn't
   // scroll, and the section header yields to the thread's own top bar.
   const threadOpen = section === "chat" && chatId !== null && !searchResults;
+  const openChatNode =
+    chatId !== null ? state.nodes.find((n) => n.id === chatId) : undefined;
+  const drawerActive = drawerActiveSection(
+    section,
+    threadOpen && openChatNode
+      ? {
+          peer: Boolean(peerOf(openChatNode)),
+          channel: isChannelChat(openChatNode),
+          main: isMainChat(openChatNode),
+        }
+      : null,
+  );
 
   return (
     <HubContext.Provider value={hub}>
@@ -448,51 +527,69 @@ export function App() {
             threadOpen ? "h-full" : ""
           }`}
         >
-          {/* Desktop rail */}
-          <aside className="sticky top-0 hidden h-dvh w-64 shrink-0 flex-col overflow-y-auto border-r border-[var(--border)] px-3 pb-6 pt-safe lg:flex">
-            <nav aria-label="Sections" className="mt-3 flex flex-col gap-0.5">
-              {SECTION_META.map((s) => {
-                const Icon = s.icon;
-                return (
-                  <button
-                    key={s.id}
-                    type="button"
-                    aria-label={`Open ${s.label}`}
-                    aria-current={section === s.id ? "page" : undefined}
-                    className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium ${
-                      section === s.id
-                        ? "bg-[var(--raised)] text-[var(--text)]"
-                        : "text-[var(--dim)]"
-                    }`}
-                    onClick={() => hub.go(s.id)}
-                  >
-                    <Icon size={17} style={{ color: section === s.id ? "var(--accent)" : undefined }} />
-                    {s.label}
-                  </button>
-                );
-              })}
-            </nav>
-            <h2 className="font-mono2 mb-1 mt-6 px-2 text-[11px] uppercase tracking-widest text-[var(--dim)]">
-              Folders
-            </h2>
-            <FolderTree />
-          </aside>
+          {/* Main drawer: overlay on phone (like the Threads drawer),
+              persistent rail on desktop. Replaces the bottom tab bar. */}
+          <div
+            className={`${
+              drawerOpen
+                ? "fixed inset-y-0 left-0 z-40 flex w-[85vw] max-w-xs shadow-2xl"
+                : "hidden"
+            } lg:sticky lg:top-0 lg:z-auto lg:flex lg:h-dvh lg:w-64 lg:shrink-0 lg:shadow-none`}
+          >
+            <MainDrawer
+              activeSection={drawerActive}
+              onClose={() => setDrawerOpen(false)}
+            />
+          </div>
+          {drawerOpen && (
+            <button
+              type="button"
+              aria-label="Dismiss main menu"
+              className="fixed inset-0 z-30 bg-black/50 lg:hidden"
+              onClick={() => setDrawerOpen(false)}
+            />
+          )}
 
           <main
             className={
               threadOpen
-                ? // Bottom padding clears the fixed mobile tab bar so the
-                  // pinned reply UI sits above it (safe-area included).
-                  "flex min-h-0 min-w-0 flex-1 flex-col px-4 pb-safe-offset-16 pt-safe lg:pb-4"
-                : "min-w-0 flex-1 px-4 pb-44 pt-safe lg:pb-10"
+                ? // No bottom tab bar any more: safe-area padding only,
+                  // so the pinned reply UI sits at the real bottom.
+                  "flex min-h-0 min-w-0 flex-1 flex-col px-4 pb-safe pt-safe lg:pb-4"
+                : "min-w-0 flex-1 px-4 pb-safe-offset-6 pt-safe lg:pb-10"
             }
           >
             {!threadOpen && (
-            <header className="flex items-center gap-2 py-3">
-              <h1 className="font-display max-w-[45%] shrink-0 truncate text-xl font-extrabold">
+            <header className="py-3">
+              <ReorderableList
+                group="items:app-header"
+                label="Header components"
+                items={["menu", "title", "search"]}
+                getId={(id) => id}
+                getLabel={(id) => id}
+                className="flex items-center gap-2"
+                itemClassName={(id) =>
+                  id === "search" ? "ml-auto min-w-0 flex-1 sm:max-w-xs" : "shrink-0"
+                }
+                moveButtons={false}
+                renderItem={(id) =>
+                  id === "menu" ? (
+              <button
+                type="button"
+                aria-label="Open main menu"
+                aria-expanded={drawerOpen}
+                aria-controls="muse-main-drawer"
+                className="shrink-0 rounded-full border border-[var(--border)] p-2 text-[var(--text)] lg:hidden"
+                onClick={() => setDrawerOpen(true)}
+              >
+                <Menu size={18} />
+              </button>
+                  ) : id === "title" ? (
+              <h1 className="font-display max-w-[38vw] truncate text-xl font-extrabold">
                 {searchResults ? "Search" : sectionTitle}
               </h1>
-              <div className="relative ml-auto w-full min-w-0 max-w-xs">
+                  ) : (
+              <div className="relative w-full min-w-0">
                 <Search
                   size={16}
                   className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--dim)]"
@@ -515,18 +612,33 @@ export function App() {
                   </button>
                 )}
               </div>
+                  )
+                }
+              />
             </header>
             )}
 
             {searchResults ? (
-              <div className="flex flex-col gap-5">
-                {searchResults.folders.length > 0 && (
+              <ReorderableModules
+                group="modules:search"
+                label="Search results"
+                className="flex flex-col gap-5"
+                modules={[
+                  searchResults.folders.length > 0 && {
+                    id: "folders",
+                    label: "Matching folders",
+                    node: (
                   <section aria-label="Matching folders">
                     <h2 className="font-display mb-2 text-base font-bold">Folders</h2>
-                    <div className="flex flex-col gap-2">
-                      {searchResults.folders.map((f) => (
+                    <ReorderableList
+                      group="items:search-folders"
+                      label="Matching folders"
+                      items={searchResults.folders}
+                      getId={(f) => String(f.id)}
+                      getLabel={(f) => folderPath(state.folders, f.id)}
+                      className="flex flex-col gap-2"
+                      renderItem={(f) => (
                         <button
-                          key={f.id}
                           type="button"
                           aria-label={`Open folder ${folderPath(state.folders, f.id)}`}
                           className="flex items-center gap-2 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3 py-3 text-left"
@@ -537,10 +649,15 @@ export function App() {
                             {folderPath(state.folders, f.id)}
                           </span>
                         </button>
-                      ))}
-                    </div>
+                      )}
+                    />
                   </section>
-                )}
+                    ),
+                  },
+                  {
+                    id: "items",
+                    label: "Matching items",
+                    node: (
                 <section aria-label="Matching items">
                   <h2 className="font-display mb-2 text-base font-bold">
                     Items ({searchResults.nodes.length})
@@ -548,28 +665,47 @@ export function App() {
                   {searchResults.nodes.length === 0 ? (
                     <p className="text-sm text-[var(--dim)]">Nothing matches “{query}”.</p>
                   ) : (
-                    <div className="flex flex-col gap-2">
-                      {searchResults.nodes.map((n) => (
-                        <NodeRow key={n.id} node={n} />
-                      ))}
-                    </div>
+                    <NodeRows
+                      nodes={searchResults.nodes}
+                      group="items:search-nodes"
+                      label="Matching items"
+                    />
                   )}
                 </section>
-                {searchResults.feed.length > 0 && (
+                    ),
+                  },
+                  searchResults.feed.length > 0 && {
+                    id: "feed",
+                    label: "Matching feed items",
+                    node: (
                   <section aria-label="Matching feed items">
                     <h2 className="font-display mb-2 text-base font-bold">Feed</h2>
-                    <div className="flex flex-col gap-2">
-                      {searchResults.feed.map((f) => (
-                        <FeedRow key={f.id} itemId={f.id} />
-                      ))}
-                    </div>
+                    <ReorderableList
+                      group="items:search-feed"
+                      label="Matching feed items"
+                      items={searchResults.feed}
+                      getId={(f) => String(f.id)}
+                      getLabel={(f) => f.title}
+                      className="flex flex-col gap-2"
+                      renderItem={(f) => <FeedRow itemId={f.id} />}
+                    />
                   </section>
-                )}
-              </div>
+                    ),
+                  },
+                ]}
+              />
             ) : section === "home" ? (
               <HomeSection />
+            ) : section === "main-chat" ? (
+              <MainChatSection />
             ) : section === "chat" ? (
               <ChatSection chatId={chatId} />
+            ) : section === "side-chats" ? (
+              <SideChatsSection />
+            ) : section === "network" ? (
+              <NetworkSection />
+            ) : section === "channels" ? (
+              <ChannelsSection />
             ) : section === "spaces" ? (
               <KindSection kind="space" />
             ) : section === "feed" ? (
@@ -584,88 +720,21 @@ export function App() {
               <KindSection kind="library" />
             ) : section === "files" ? (
               <FilesSection />
+            ) : section === "work" ? (
+              <WorkSection />
+            ) : section === "settings" ? (
+              <SettingsSection />
             ) : (
               <OrganiseSection />
             )}
           </main>
         </div>
 
-        {/* Mobile tab bar */}
-        <nav
-          aria-label="Sections"
-          className="fixed inset-x-0 bottom-0 z-30 border-t border-[var(--border)] bg-[var(--surface)] pb-safe lg:hidden"
-        >
-          <div className="grid grid-cols-5">
-            {SECTION_META.filter((s) =>
-              ["home", "chat", "spaces", "feed"].includes(s.id),
-            ).map((s) => {
-              const Icon = s.icon;
-              return (
-                <button
-                  key={s.id}
-                  type="button"
-                  aria-label={`Open ${s.label}`}
-                  aria-current={section === s.id ? "page" : undefined}
-                  className="flex flex-col items-center gap-0.5 py-2 text-[11px] font-medium"
-                  style={{ color: section === s.id ? "var(--accent)" : "var(--dim)" }}
-                  onClick={() => hub.go(s.id)}
-                >
-                  <Icon size={20} />
-                  {s.label}
-                </button>
-              );
-            })}
-            <button
-              type="button"
-              aria-label="More sections: ideas, goals, connectors, library, files, folders"
-              className="flex flex-col items-center gap-0.5 py-2 text-[11px] font-medium"
-              style={{
-                color: ["ideas", "goals", "connectors", "library", "files", "organise"].includes(section)
-                  ? "var(--accent)"
-                  : "var(--dim)",
-              }}
-              onClick={() => setMoreOpen(true)}
-            >
-              <Menu size={20} />
-              More
-            </button>
-          </div>
-        </nav>
-
-        {moreOpen && (
-          <Sheet title="More" onClose={() => setMoreOpen(false)}>
-            <div className="flex flex-col gap-1">
-              {SECTION_META.filter((s) =>
-                ["ideas", "goals", "connectors", "library", "files", "organise"].includes(s.id),
-              ).map((s) => {
-                const Icon = s.icon;
-                const count =
-                  s.id === "organise"
-                    ? state.folders.length
-                    : s.id === "files"
-                      ? state.sync.filesEntries
-                      : state.nodes.filter(
-                        (n) =>
-                          !n.archived &&
-                          n.kind ===
-                            ({ ideas: "idea", goals: "goal", connectors: "connector", library: "library" } as Record<string, Kind>)[s.id],
-                      ).length;
-                return (
-                  <button
-                    key={s.id}
-                    type="button"
-                    aria-label={`Open ${s.label}`}
-                    className="flex items-center gap-3 rounded-xl px-3 py-3 text-left hover:bg-[var(--raised)]"
-                    onClick={() => hub.go(s.id)}
-                  >
-                    <Icon size={20} style={{ color: "var(--accent)" }} />
-                    <span className="flex-1 text-base font-medium">{s.label}</span>
-                    <span className="font-mono2 text-xs text-[var(--dim)]">{count}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </Sheet>
+        {/* New chat: a + in a speech bubble, floating bottom-right.
+            Hidden inside an open thread, where the composer owns the
+            bottom of the screen. */}
+        {!threadOpen && (
+          <FloatingNewChat onTap={() => hub.createIn("chat")} />
         )}
 
         {toast && (
@@ -697,6 +766,132 @@ export function App() {
         )}
       </div>
     </HubContext.Provider>
+  );
+}
+
+// ------------------------------------------------- floating new chat
+//
+// Tap creates a chat. Long-press and drag repositions it anywhere on
+// screen; the spot persists per device. A plain tap never moves it, and
+// a drag never creates a chat.
+
+const FAB_POS_KEY = "muse-hub-fab-pos-v1";
+
+function FloatingNewChat({ onTap }: { onTap: () => void }) {
+  const [pos, setPos] = useState<{ x: number; y: number } | null>(() => {
+    try {
+      const raw = localStorage.getItem(FAB_POS_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as { x?: unknown; y?: unknown };
+      return typeof parsed.x === "number" && typeof parsed.y === "number"
+        ? { x: parsed.x, y: parsed.y }
+        : null;
+    } catch {
+      return null;
+    }
+  });
+  const [dragging, setDragging] = useState(false);
+  const pressRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+    timer: number;
+    active: boolean;
+    moved: boolean;
+  } | null>(null);
+  const suppressClickRef = useRef(false);
+
+  const clamp = (x: number, y: number) => ({
+    x: Math.min(Math.max(8, x), window.innerWidth - 64),
+    y: Math.min(Math.max(8, y), window.innerHeight - 64),
+  });
+
+  return (
+    <button
+      type="button"
+      aria-label="New chat (long-press and drag to move this button)"
+      title="New chat — long-press and drag to move"
+      className={`fixed z-20 flex h-14 w-14 touch-none items-center justify-center rounded-full bg-[var(--accent)] text-[var(--on-accent)] shadow-lg ${
+        pos ? "" : "bottom-safe-offset-6 right-4 lg:right-6"
+      } ${dragging ? "scale-110 ring-4 ring-[var(--accent)]/40" : ""}`}
+      style={pos ? { left: pos.x, top: pos.y } : undefined}
+      onClick={() => {
+        if (suppressClickRef.current) {
+          suppressClickRef.current = false;
+          return;
+        }
+        onTap();
+      }}
+      onPointerDown={(e) => {
+        const rect = e.currentTarget.getBoundingClientRect();
+        const timer = window.setTimeout(() => {
+          if (pressRef.current) {
+            pressRef.current.active = true;
+            setDragging(true);
+            setPos(clamp(rect.left, rect.top));
+          }
+        }, 380);
+        pressRef.current = {
+          pointerId: e.pointerId,
+          startX: e.clientX,
+          startY: e.clientY,
+          originX: rect.left,
+          originY: rect.top,
+          timer,
+          active: false,
+          moved: false,
+        };
+        e.currentTarget.setPointerCapture(e.pointerId);
+      }}
+      onPointerMove={(e) => {
+        const press = pressRef.current;
+        if (!press || press.pointerId !== e.pointerId) return;
+        const dx = e.clientX - press.startX;
+        const dy = e.clientY - press.startY;
+        if (!press.active) {
+          if (Math.hypot(dx, dy) > 12) {
+            window.clearTimeout(press.timer);
+            pressRef.current = null;
+          }
+          return;
+        }
+        press.moved = true;
+        setPos(clamp(press.originX + dx, press.originY + dy));
+      }}
+      onPointerUp={(e) => {
+        const press = pressRef.current;
+        if (!press || press.pointerId !== e.pointerId) return;
+        window.clearTimeout(press.timer);
+        if (press.active) {
+          suppressClickRef.current = true;
+          setDragging(false);
+          setPos((current) => {
+            if (current) {
+              try {
+                localStorage.setItem(FAB_POS_KEY, JSON.stringify(current));
+              } catch {
+                // Per-device nicety only; ignore storage failures.
+              }
+            }
+            return current;
+          });
+        }
+        pressRef.current = null;
+      }}
+      onPointerCancel={() => {
+        if (pressRef.current) window.clearTimeout(pressRef.current.timer);
+        pressRef.current = null;
+        setDragging(false);
+      }}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      <span className="relative flex items-center justify-center">
+        <MessageCircle size={30} strokeWidth={2} />
+        <Plus size={15} strokeWidth={3} className="absolute -translate-y-[2px]" />
+      </span>
+    </button>
   );
 }
 
@@ -806,7 +1001,7 @@ function NodeSheet({
   const [targetDate, setTargetDate] = useState(metaStr(node, "targetDate"));
   const [icon, setIcon] = useState(metaStr(node, "icon"));
   const [display, setDisplay] = useState(displayMode(node));
-  const [size, setSize] = useState(tileSize(node));
+  const [size] = useState(tileSize(node));
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmUnlink, setConfirmUnlink] = useState(false);
   const [error, setError] = useState("");
@@ -987,7 +1182,24 @@ function NodeSheet({
   );
 
   const actionButtons = (
-    <div className="flex flex-wrap gap-2">
+    <ReorderableList
+      group="items:node-actions"
+      label="Item actions"
+      items={[
+        "play",
+        ...(mode === "info" ? ["edit"] : []),
+        ...(node.kind !== "chat" ? ["ask"] : []),
+        ...(node.kind === "chat" ? ["chat-actions"] : []),
+        ...(node.kind === "idea" ? ["promote"] : []),
+        "pin",
+      ]}
+      allItems={["play", "edit", "ask", "chat-actions", "promote", "pin"]}
+      getId={(id) => id}
+      getLabel={(id) => id}
+      className="flex flex-wrap gap-2"
+      moveButtons={false}
+      renderItem={(id) =>
+        id === "play" ? (
       <button
         type="button"
         aria-label={playLabel(node)}
@@ -1018,7 +1230,7 @@ function NodeSheet({
                   : "Play"}
         </span>
       </button>
-      {mode === "info" ? (
+        ) : id === "edit" ? (
         <button
           type="button"
           aria-label={`Edit ${node.title}`}
@@ -1029,8 +1241,7 @@ function NodeSheet({
             <Settings size={15} /> Edit
           </span>
         </button>
-      ) : null}
-      {node.kind !== "chat" && (
+        ) : id === "ask" ? (
         <button
           type="button"
           aria-label={`Chat with agent about ${node.title}`}
@@ -1048,9 +1259,8 @@ function NodeSheet({
             <Bot size={15} /> {chatAbout.isPending ? "Starting…" : "Ask agent"}
           </span>
         </button>
-      )}
-      {node.kind === "chat" && (
-        <>
+        ) : id === "chat-actions" ? (
+        <span className="flex flex-wrap gap-2">
           <button
             type="button"
             aria-label={`Branch chat ${node.title}`}
@@ -1139,9 +1349,8 @@ function NodeSheet({
                 <Link2 size={15} /> Link chat
               </button>
             ))}
-        </>
-      )}
-      {node.kind === "idea" && (
+        </span>
+        ) : id === "promote" ? (
         <button
           type="button"
           aria-label={`Promote idea ${node.title} to a goal`}
@@ -1153,7 +1362,7 @@ function NodeSheet({
             <Target size={15} /> Promote to goal
           </span>
         </button>
-      )}
+        ) : (
       <button
         type="button"
         aria-label={node.pinned ? `Unpin ${node.title}` : `Pin ${node.title}`}
@@ -1164,14 +1373,23 @@ function NodeSheet({
           <Pin size={15} /> {node.pinned ? "Unpin" : "Pin"}
         </span>
       </button>
-    </div>
+        )
+      }
+    />
   );
 
   if (mode === "info") {
     return (
       <Sheet title={`${KIND_META[node.kind].label}: ${node.title}`} onClose={onClose}>
-        <div className="flex flex-col gap-4">
-          {art.thumb ? (
+        <ReorderableModules
+          group="modules:node-info"
+          label="Item details"
+          className="flex flex-col gap-4"
+          modules={[
+            {
+              id: "art",
+              label: "Artwork",
+              node: art.thumb ? (
             <div className="relative overflow-hidden rounded-2xl border border-[var(--border)]">
               <img src={art.thumb} alt={`Thumbnail of ${node.title}`} className="aspect-[8/5] w-full object-cover object-top" />
               {art.iconImg && (
@@ -1197,8 +1415,12 @@ function NodeSheet({
                   : "No thumbnail yet — add one in ⚙ Edit."}
               </p>
             </div>
-          )}
-
+              ),
+            },
+            {
+              id: "chips",
+              label: "Item facts",
+              node: (
           <div className="flex flex-wrap gap-1.5">
             <Chip color={KIND_META[node.kind].color}>{KIND_META[node.kind].label}</Chip>
             {node.kind === "space" && spaceSlug ? (
@@ -1272,8 +1494,12 @@ function NodeSheet({
             )}
             <Chip>updated {timeAgo(node.updatedAt)}</Chip>
           </div>
-
-          {node.kind === "space" && (
+              ),
+            },
+            node.kind === "space" && {
+              id: "launch",
+              label: "Opening this space",
+              node: (
             <div className="flex flex-col gap-2">
               <p className="text-sm leading-relaxed text-[var(--dim)]">
                 {launch === "pending"
@@ -1311,14 +1537,21 @@ function NodeSheet({
                 </div>
               )}
             </div>
-          )}
-
-          {node.body && (
+              ),
+            },
+            node.body && {
+              id: "body",
+              label: "Notes",
+              node: (
             <p className="whitespace-pre-wrap text-sm leading-relaxed text-[var(--text)]">
               {node.body}
             </p>
-          )}
-          {node.url && (
+              ),
+            },
+            node.url && {
+              id: "url",
+              label: "Link",
+              node: (
             <a
               href={node.url}
               target="_blank"
@@ -1328,9 +1561,12 @@ function NodeSheet({
             >
               {node.url} <ExternalLink size={13} />
             </a>
-          )}
-
-          {node.kind === "goal" && (
+              ),
+            },
+            node.kind === "goal" && {
+              id: "goal",
+              label: "Goal progress",
+              node: (
             <div>
               <p className={labelCls}>
                 Progress — {progress}%
@@ -1344,18 +1580,30 @@ function NodeSheet({
                 />
               </div>
               {milestones.length > 0 && (
-                <ul className="mt-2 flex flex-col gap-1">
-                  {milestones.map((m) => (
-                    <li key={m.id} className={`text-sm ${m.done ? "text-[var(--dim)] line-through" : "text-[var(--text)]"}`}>
-                      {m.done ? "✓" : "○"} {m.title}
-                    </li>
-                  ))}
-                </ul>
+                <div className="mt-2">
+                  <ReorderableList
+                    group={`items:milestones-${node.id}`}
+                    label="Milestones"
+                    items={milestones}
+                    getId={(m) => String(m.id)}
+                    getLabel={(m) => m.title}
+                    className="flex flex-col gap-1"
+                    moveButtons={false}
+                    renderItem={(m) => (
+                      <p className={`text-sm ${m.done ? "text-[var(--dim)] line-through" : "text-[var(--text)]"}`}>
+                        {m.done ? "✓" : "○"} {m.title}
+                      </p>
+                    )}
+                  />
+                </div>
               )}
             </div>
-          )}
-
-          {node.kind === "chat" && (
+              ),
+            },
+            node.kind === "chat" && {
+              id: "chat",
+              label: "Chat link state",
+              node: (
             <div className="flex flex-col gap-1 text-sm text-[var(--dim)]">
               {parentChat && (
                 <p>
@@ -1374,15 +1622,23 @@ function NodeSheet({
                 </p>
               )}
               {branches.length > 0 && (
-                <p>
-                  {branches.length} branch{branches.length === 1 ? "" : "es"}:{" "}
-                  {branches.map((b, i) => (
-                    <span key={b.id}>
-                      {i > 0 && ", "}
+                <div>
+                  <p>
+                    {branches.length} branch{branches.length === 1 ? "" : "es"}:
+                  </p>
+                  <ReorderableList
+                    group={`items:branches-${node.id}`}
+                    label="Branches"
+                    items={branches}
+                    getId={(b) => String(b.id)}
+                    getLabel={(b) => b.title}
+                    className="flex flex-wrap gap-1.5"
+                    moveButtons={false}
+                    renderItem={(b) => (
                       <button
                         type="button"
                         aria-label={`Open branch ${b.title}`}
-                        className="font-medium text-[var(--accent)]"
+                        className="rounded-full border border-[var(--border)] px-2.5 py-1 font-medium text-[var(--accent)]"
                         onClick={() => {
                           onClose();
                           hub.openChat(b.id);
@@ -1390,9 +1646,9 @@ function NodeSheet({
                       >
                         {b.title}
                       </button>
-                    </span>
-                  ))}
-                </p>
+                    )}
+                  />
+                </div>
               )}
               {metaStr(node, "historyImportedAt") ? (
                 <p>
@@ -1431,16 +1687,21 @@ function NodeSheet({
                 </p>
               )}
             </div>
-          )}
-
-          {error && (
+              ),
+            },
+            error && {
+              id: "error",
+              label: "Error",
+              node: (
             <p role="alert" className="text-sm" style={{ color: "var(--danger)" }}>
               {error}
             </p>
-          )}
-          {actionButtons}
-          {archiveButton}
-        </div>
+              ),
+            },
+            { id: "actions", label: "Actions", node: actionButtons },
+            { id: "archive", label: "Archive", node: archiveButton },
+          ]}
+        />
       </Sheet>
     );
   }
@@ -1448,7 +1709,15 @@ function NodeSheet({
   // ⚙ edit mode
   return (
     <Sheet title={`Edit ${KIND_META[node.kind].label.toLowerCase()}: ${node.title}`} onClose={onClose}>
-      <div className="flex flex-col gap-4">
+      <ReorderableModules
+        group="modules:node-edit"
+        label="Edit item"
+        className="flex flex-col gap-4"
+        modules={[
+          {
+            id: "save",
+            label: "Save",
+            node: (
         <div className="flex gap-2">
           <button
             type="button"
@@ -1461,6 +1730,12 @@ function NodeSheet({
           </button>
           <span className="flex-1">{archiveButton}</span>
         </div>
+            ),
+          },
+          {
+            id: "title",
+            label: "Title",
+            node: (
         <div>
           <label htmlFor="node-title" className={labelCls}>Title</label>
           <input
@@ -1472,7 +1747,12 @@ function NodeSheet({
             onChange={(e) => setTitle(e.target.value)}
           />
         </div>
-
+            ),
+          },
+          {
+            id: "body",
+            label: "Notes",
+            node: (
         <div>
           <label htmlFor="node-body" className={labelCls}>
             {node.kind === "feed_topic" ? "Search query" : "Notes"}
@@ -1492,8 +1772,12 @@ function NodeSheet({
             }
           />
         </div>
-
-        {(node.kind === "library" || node.kind === "space") && (
+            ),
+          },
+          (node.kind === "library" || node.kind === "space") && {
+            id: "url",
+            label: "Link",
+            node: (
           <div>
             <label htmlFor="node-url" className={labelCls}>Link</label>
             <input
@@ -1507,9 +1791,12 @@ function NodeSheet({
               inputMode="url"
             />
           </div>
-        )}
-
-        {statusOptions && (
+            ),
+          },
+          statusOptions && {
+            id: "status",
+            label: "Status",
+            node: (
           <div>
             <label htmlFor="node-status" className={labelCls}>Status</label>
             <select
@@ -1526,10 +1813,12 @@ function NodeSheet({
               ))}
             </select>
           </div>
-        )}
-
-        {node.kind === "goal" && (
-          <>
+            ),
+          },
+          node.kind === "goal" && {
+            id: "goal-progress",
+            label: "Goal progress",
+            node: (
             <div>
               <label htmlFor="goal-progress" className={labelCls}>
                 Progress — {progress}%
@@ -1547,6 +1836,12 @@ function NodeSheet({
                 className="w-full"
               />
             </div>
+            ),
+          },
+          node.kind === "goal" && {
+            id: "goal-target",
+            label: "Target date",
+            node: (
             <div>
               <label htmlFor="goal-target" className={labelCls}>Target date</label>
               <input
@@ -1558,11 +1853,24 @@ function NodeSheet({
                 onChange={(e) => setTargetDate(e.target.value)}
               />
             </div>
+            ),
+          },
+          node.kind === "goal" && {
+            id: "milestones",
+            label: "Milestones",
+            node: (
             <div>
               <p className={labelCls}>Milestones</p>
-              <div className="flex flex-col gap-1.5">
-                {milestones.map((m) => (
-                  <div key={m.id} className="flex items-center gap-2">
+              <ReorderableList
+                group={`items:milestones-${node.id}`}
+                label="Milestones"
+                items={milestones}
+                getId={(m) => String(m.id)}
+                getLabel={(m) => m.title}
+                className="flex flex-col gap-1.5"
+                moveButtons={false}
+                renderItem={(m) => (
+                  <div className="flex items-center gap-2">
                     <label className="flex flex-1 cursor-pointer items-center gap-2 rounded-lg border border-[var(--border)] px-3 py-2">
                       <input
                         type="checkbox"
@@ -1584,8 +1892,8 @@ function NodeSheet({
                       <Trash2 size={15} />
                     </button>
                   </div>
-                ))}
-              </div>
+                )}
+              />
               <form
                 className="mt-2 flex gap-2"
                 onSubmit={(e) => {
@@ -1610,12 +1918,25 @@ function NodeSheet({
                 </button>
               </form>
             </div>
-          </>
-        )}
-
+            ),
+          },
+          {
+            id: "icon",
+            label: "Icon",
+            node: (
         <div>
           <p className={labelCls}>Icon</p>
-          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Choose an icon">
+          <div role="group" aria-label="Choose an icon">
+            <ReorderableList
+              group="items:icon-choices"
+              label="Icon choices"
+              items={["default", ...Object.keys(ICON_CHOICES)]}
+              getId={(name) => name}
+              getLabel={(name) => name}
+              className="flex flex-wrap gap-1.5"
+              moveButtons={false}
+              renderItem={(name) =>
+                name === "default" ? (
             <button
               type="button"
               aria-label="Default icon (space icon or kind glyph)"
@@ -1631,9 +1952,11 @@ function NodeSheet({
                 <NodeGlyph node={{ ...node, meta: "{}" }} size={20} />
               )}
             </button>
-            {Object.entries(ICON_CHOICES).map(([name, Icon]) => (
+                ) : (
+                  (() => {
+                    const Icon = ICON_CHOICES[name as keyof typeof ICON_CHOICES];
+                    return (
               <button
-                key={name}
                 type="button"
                 aria-label={`Icon ${name}`}
                 aria-pressed={icon === name}
@@ -1642,29 +1965,47 @@ function NodeSheet({
                 }`}
                 onClick={() => setIcon(name)}
               >
-                <Icon size={20} style={{ color: KIND_META[node.kind].color }} />
+                {Icon && (
+                  <Icon size={20} style={{ color: KIND_META[node.kind].color }} />
+                )}
               </button>
-            ))}
+                    );
+                  })()
+                )
+              }
+            />
           </div>
           <p className="mt-1 text-xs text-[var(--dim)]">
             First tile is the fetched/default icon. Picking a glyph replaces it;
             uploading an icon image below overrides both.
           </p>
         </div>
-
+            ),
+          },
+          {
+            id: "display",
+            label: "Tile shows",
+            node: (
         <div>
           <p className={labelCls}>Tile shows</p>
-          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Tile display mode">
-            {(
-              [
-                ["auto", "Auto by size"],
-                ["icon", "Icon only"],
-                ["thumb", "Thumbnail only"],
-                ["both", "Both"],
-              ] as const
-            ).map(([value, label]) => (
+          <div role="group" aria-label="Tile display mode">
+            <ReorderableList
+              group="items:display-modes"
+              label="Tile display modes"
+              items={
+                [
+                  ["auto", "Auto by size"],
+                  ["icon", "Icon only"],
+                  ["thumb", "Thumbnail only"],
+                  ["both", "Both"],
+                ] as const
+              }
+              getId={([value]) => value}
+              getLabel={([, label]) => label}
+              className="flex flex-wrap gap-1.5"
+              moveButtons={false}
+              renderItem={([value, label]) => (
               <button
-                key={value}
                 type="button"
                 aria-label={`Display ${label}`}
                 aria-pressed={display === value}
@@ -1677,27 +2018,33 @@ function NodeSheet({
               >
                 {label}
               </button>
-            ))}
+              )}
+            />
           </div>
           <p className="mt-1 text-xs text-[var(--dim)]">
             Auto: 1×1 tiles show the icon; bigger tiles show the thumbnail with
             the icon as a badge.
           </p>
         </div>
-
+            ),
+          },
+          {
+            id: "size",
+            label: "Tile size",
+            node: (
         <div>
           <p className={labelCls}>Tile size — {size.w} wide × {size.h} tall</p>
-          <div className="flex flex-wrap gap-1.5">
-            <button type="button" aria-label="Narrower tile" className={ghostBtn} onClick={() => setSize((s) => ({ ...s, w: Math.max(1, s.w - 1) }))}>− Width</button>
-            <button type="button" aria-label="Wider tile" className={ghostBtn} onClick={() => setSize((s) => ({ ...s, w: Math.min(4, s.w + 1) }))}>+ Width</button>
-            <button type="button" aria-label="Shorter tile" className={ghostBtn} onClick={() => setSize((s) => ({ ...s, h: Math.max(1, s.h - 1) }))}>− Height</button>
-            <button type="button" aria-label="Taller tile" className={ghostBtn} onClick={() => setSize((s) => ({ ...s, h: Math.min(3, s.h + 1) }))}>+ Height</button>
-          </div>
           <p className="mt-1 text-xs text-[var(--dim)]">
-            Or long-press the tile's edge or corner in the grid and drag.
+            To resize, long-press the tile in its grid, then grab the resize
+            handle at its bottom-right corner and drag.
           </p>
         </div>
-
+            ),
+          },
+          {
+            id: "images",
+            label: "Thumbnail and icon images",
+            node: (
         <div>
           <p className={labelCls}>Thumbnail & icon images</p>
           <div className="flex flex-wrap items-center gap-2">
@@ -1747,19 +2094,32 @@ function NodeSheet({
             )}
           </div>
         </div>
-
+            ),
+          },
+          {
+            id: "folder",
+            label: "Folder",
+            node: (
         <div>
           <p className={labelCls}>Folder</p>
           <FolderPicker label={`Folder for ${node.title}`} value={folderId} onChange={setFolderId} />
         </div>
-
-        {error && (
+            ),
+          },
+          error && {
+            id: "error",
+            label: "Error",
+            node: (
           <p role="alert" className="text-sm" style={{ color: "var(--danger)" }}>
             {error}
           </p>
-        )}
-
-        {actionButtons}
+            ),
+          },
+          { id: "actions", label: "Actions", node: actionButtons },
+          {
+            id: "details-delete",
+            label: "Details and delete",
+            node: (
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
@@ -1793,7 +2153,10 @@ function NodeSheet({
             </button>
           )}
         </div>
-      </div>
+            ),
+          },
+        ]}
+      />
     </Sheet>
   );
 }
@@ -1839,7 +2202,6 @@ function CreateSheet({
   return (
     <Sheet title={`New ${KIND_META[kind].label.toLowerCase()}`} onClose={onClose}>
       <form
-        className="flex flex-col gap-4"
         onSubmit={(e) => {
           e.preventDefault();
           if (!title.trim()) {
@@ -1849,6 +2211,15 @@ function CreateSheet({
           create.mutate();
         }}
       >
+        <ReorderableModules
+          group="modules:create-sheet"
+          label="Create item"
+          className="flex flex-col gap-4"
+          modules={[
+            {
+              id: "title",
+              label: "Title",
+              node: (
         <div>
           <label htmlFor="create-title" className={labelCls}>Title</label>
           <input
@@ -1870,6 +2241,12 @@ function CreateSheet({
             autoFocus
           />
         </div>
+              ),
+            },
+            {
+              id: "body",
+              label: "Notes",
+              node: (
         <div>
           <label htmlFor="create-body" className={labelCls}>
             {kind === "feed_topic" ? "Search query (defaults to title)" : "Notes"}
@@ -1884,7 +2261,12 @@ function CreateSheet({
             onChange={(e) => setBody(e.target.value)}
           />
         </div>
-        {kind === "library" && (
+              ),
+            },
+            kind === "library" && {
+              id: "url",
+              label: "Link",
+              node: (
           <div>
             <label htmlFor="create-url" className={labelCls}>Link</label>
             <input
@@ -1898,16 +2280,31 @@ function CreateSheet({
               inputMode="url"
             />
           </div>
-        )}
+              ),
+            },
+            {
+              id: "folder",
+              label: "Folder",
+              node: (
         <div>
           <p className={labelCls}>Folder</p>
           <FolderPicker label="Folder for new item" value={folderId} onChange={setFolderId} />
         </div>
-        {error && (
+              ),
+            },
+            error && {
+              id: "error",
+              label: "Error",
+              node: (
           <p role="alert" className="text-sm" style={{ color: "var(--danger)" }}>
             {error}
           </p>
-        )}
+              ),
+            },
+            {
+              id: "submit",
+              label: "Create",
+              node: (
         <button
           type="submit"
           aria-label={`Create ${KIND_META[kind].label}`}
@@ -1916,6 +2313,10 @@ function CreateSheet({
         >
           {create.isPending ? "Creating…" : kind === "chat" ? "Start chat" : "Create"}
         </button>
+              ),
+            },
+          ]}
+        />
       </form>
     </Sheet>
   );
@@ -1968,7 +2369,6 @@ function FolderSheet({
   return (
     <Sheet title={editing ? `Folder: ${editing.name}` : "New folder"} onClose={onClose}>
       <form
-        className="flex flex-col gap-4"
         onSubmit={(e) => {
           e.preventDefault();
           if (!name.trim()) {
@@ -1978,6 +2378,15 @@ function FolderSheet({
           save.mutate();
         }}
       >
+        <ReorderableModules
+          group="modules:folder-sheet"
+          label="Folder"
+          className="flex flex-col gap-4"
+          modules={[
+            {
+              id: "name",
+              label: "Name",
+              node: (
         <div>
           <label htmlFor="folder-name" className={labelCls}>Name</label>
           <input
@@ -1991,6 +2400,12 @@ function FolderSheet({
             autoFocus
           />
         </div>
+              ),
+            },
+            {
+              id: "parent",
+              label: "Inside",
+              node: (
         <div>
           <p className={labelCls}>Inside</p>
           <FolderPicker
@@ -2000,12 +2415,25 @@ function FolderSheet({
             excludeId={editing?.id}
           />
         </div>
+              ),
+            },
+            {
+              id: "colour",
+              label: "Colour",
+              node: (
         <div>
           <p className={labelCls}>Colour</p>
-          <div className="flex gap-2" role="group" aria-label="Folder colour">
-            {FOLDER_COLORS.map((c) => (
+          <div role="group" aria-label="Folder colour">
+            <ReorderableList
+              group="items:folder-colours"
+              label="Folder colours"
+              items={FOLDER_COLORS}
+              getId={(c) => c || "default"}
+              getLabel={(c) => c || "default colour"}
+              className="flex gap-2"
+              moveButtons={false}
+              renderItem={(c) => (
               <button
-                key={c || "default"}
                 type="button"
                 aria-label={c ? `Colour ${c}` : "Default colour"}
                 aria-pressed={color === c}
@@ -2016,14 +2444,25 @@ function FolderSheet({
                 }}
                 onClick={() => setColor(c)}
               />
-            ))}
+              )}
+            />
           </div>
         </div>
-        {error && (
+              ),
+            },
+            error && {
+              id: "error",
+              label: "Error",
+              node: (
           <p role="alert" className="text-sm" style={{ color: "var(--danger)" }}>
             {error}
           </p>
-        )}
+              ),
+            },
+            {
+              id: "actions",
+              label: "Folder actions",
+              node: (
         <div className="flex flex-wrap gap-2">
           <button
             type="submit"
@@ -2056,6 +2495,10 @@ function FolderSheet({
               </button>
             ))}
         </div>
+              ),
+            },
+          ]}
+        />
       </form>
     </Sheet>
   );

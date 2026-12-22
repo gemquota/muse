@@ -119,25 +119,81 @@ export const WORK_STATUSES = [
 ] as const;
 export type WorkStatus = (typeof WORK_STATUSES)[number];
 
+export const VERIFICATION_STATUSES = [
+  "unverified",
+  "pending",
+  "verified",
+  "failed",
+] as const;
+export type VerificationStatus = (typeof VERIFICATION_STATUSES)[number];
+
+export const DISPATCH_STATUSES = [
+  "not_required",
+  "pending",
+  "sent",
+  "failed",
+] as const;
+export type DispatchStatus = (typeof DISPATCH_STATUSES)[number];
+
+export const EXECUTOR_STATUSES = [
+  "not_started",
+  "running",
+  "succeeded",
+  "blocked",
+  "failed",
+  "unknown",
+] as const;
+export type ExecutorStatus = (typeof EXECUTOR_STATUSES)[number];
+
 // Tracked work is a small task graph: stable keys, parent/child grouping,
 // priority, progress, due dates, tags and completion evidence. Agent reports
 // are append/update events on the same stable task identity.
+//
+// Gang wake tasks additionally carry the authoritative execution contract:
+// full instructions, structured context/constraints, stable task/work/reporting
+// identities, dispatch state, executor state, and verification state.
+// `done` is reserved for independently verified completion; an executor
+// returning successfully only sets executorStatus="succeeded" and leaves
+// verification pending.
 export const workItems = sqliteTable("work_items", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   nodeId: integer("node_id"),
   title: text("title").notNull(),
   status: text("status", { enum: WORK_STATUSES }).notNull().default("queued"),
   detail: text("detail").notNull().default(""),
-  // agent | card | sync | edit | system
+  // agent | card | sync | edit | system | gang-wake | handoff
   source: text("source").notNull().default("agent"),
-  // Stable key for upserts (e.g. "msg:123", agent-chosen slug).
+  // Stable key for upserts/reporting (the workKey, e.g. "wake:<task_id>").
   externalKey: text("external_key"),
+  // Stable wake task identity. Distinct from externalKey/workKey so the
+  // receiver idempotency key and Muse reporting identity cannot drift apart
+  // unnoticed.
+  taskId: text("task_id"),
+  instructions: text("instructions").notNull().default(""),
+  // JSON objects, stored as text for SQLite/Drizzle portability.
+  contextJson: text("context_json").notNull().default("{}"),
+  constraintsJson: text("constraints_json").notNull().default("{}"),
+  reportingIdentity: text("reporting_identity").notNull().default(""),
+  dispatchStatus: text("dispatch_status", { enum: DISPATCH_STATUSES })
+    .notNull()
+    .default("not_required"),
+  dispatchPayloadJson: text("dispatch_payload_json").notNull().default("{}"),
+  executorStatus: text("executor_status", { enum: EXECUTOR_STATUSES })
+    .notNull()
+    .default("not_started"),
+  verificationStatus: text("verification_status", {
+    enum: VERIFICATION_STATUSES,
+  })
+    .notNull()
+    .default("unverified"),
+  verificationEvidence: text("verification_evidence").notNull().default(""),
   // Hierarchical task management. parentKey references another work item's externalKey.
   priority: text("priority").notNull().default("normal"),
   progress: integer("progress").notNull().default(0),
   dueAt: text("due_at"),
   parentKey: text("parent_key"),
-  tags: text("tags").notNull().default("[]"),
+  // JSON {"items":[...]} — matches migration 0006's default and the parser.
+  tags: text("tags").notNull().default('{"items":[]}'),
   evidence: text("evidence").notNull().default(""),
   startedAt: text("started_at"),
   completedAt: text("completed_at"),
@@ -175,6 +231,26 @@ export const filePreviews = sqliteTable("file_previews", {
   truncated: integer("truncated").notNull().default(0),
   note: text("note").notNull().default(""),
   fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Custom left-drawer items Dayne adds himself: a text label, a line
+// divider, or an empty spacer divider. They sit in the same unified
+// long-press order as the Muse entries, this Space's entries and the
+// folder tree (layout group `items:drawer`, ids `custom:<id>`).
+export const DRAWER_ITEM_KINDS = ["text", "line", "space"] as const;
+export type DrawerItemKind = (typeof DRAWER_ITEM_KINDS)[number];
+
+export const drawerItems = sqliteTable("drawer_items", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  kind: text("kind", { enum: DRAWER_ITEM_KINDS }).notNull(),
+  text: text("text").notNull().default(""),
+  sort: integer("sort").notNull().default(0),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
 });
