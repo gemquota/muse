@@ -1347,6 +1347,7 @@ const WORK_META: Record<
   proposed: { label: "proposed — your call", color: "var(--accent)" },
   accepted: { label: "accepted", color: "var(--teal)" },
   denied: { label: "denied", color: "var(--dim)" },
+  cancelled: { label: "cancelled", color: "var(--dim)" },
 };
 
 export function WorkStatusChip({ status }: { status: WorkItem["status"] }) {
@@ -1381,9 +1382,14 @@ function WorkTracker({
 }) {
   const hub = useHub();
   const active = items.filter(
-    (w) => w.status === "working" || w.status === "queued" || w.status === "blocked" || w.status === "proposed",
+    (w) => ["working", "queued", "blocked", "proposed", "accepted"].includes(w.status),
   );
   const finished = items.filter((w) => !active.includes(w));
+  const manage = useMutation({
+    mutationFn: (args: { id: number; priority?: "low" | "normal" | "high" | "urgent"; status?: "queued" | "working" | "blocked" | "cancelled" }) => api.manageWorkItem(args),
+    onSuccess: onChanged,
+    onError: (e) => hub.notice(e instanceof Error ? e.message : "Task update failed."),
+  });
   const clear = useMutation({
     mutationFn: () => api.clearFinishedWork({ nodeId: chatId }),
     onSuccess: (r) => {
@@ -1417,8 +1423,26 @@ function WorkTracker({
           <span className="mt-1 block whitespace-pre-wrap text-[11px] text-[var(--dim)]">Evidence: {w.evidence}</span>
         )}
       </span>
-      <span className="font-mono2 shrink-0 text-[10px] text-[var(--dim)]">
-        {timeAgo(w.updatedAt)}
+      <span className="flex shrink-0 flex-col items-end gap-1">
+        <span className="font-mono2 text-[10px] text-[var(--dim)]">{timeAgo(w.updatedAt)}</span>
+        {active.includes(w) && (
+          <span className="flex gap-1">
+            <button
+              type="button"
+              aria-label={`Raise priority for ${w.title}`}
+              className="rounded-full border border-[var(--border)] px-2 py-0.5 text-[10px] text-[var(--dim)] disabled:opacity-40"
+              disabled={manage.isPending || w.priority === "urgent"}
+              onClick={() => manage.mutate({ id: w.id, priority: w.priority === "low" ? "normal" : w.priority === "normal" ? "high" : "urgent" })}
+            >Priority ↑</button>
+            <button
+              type="button"
+              aria-label={`Cancel task ${w.title}`}
+              className="rounded-full border border-[var(--border)] px-2 py-0.5 text-[10px] text-[var(--danger)] disabled:opacity-40"
+              disabled={manage.isPending}
+              onClick={() => manage.mutate({ id: w.id, status: "cancelled" })}
+            >Cancel</button>
+          </span>
+        )}
       </span>
     </li>
   );
