@@ -114,6 +114,14 @@ const workOut = z.object({
   status: z.enum(schema.WORK_STATUSES),
   detail: z.string(),
   source: z.string(),
+  priority: z.enum(["low", "normal", "high", "urgent"]),
+  progress: z.number(),
+  dueAt: z.string().nullable(),
+  parentKey: z.string().nullable(),
+  tags: z.array(z.string()),
+  evidence: z.string(),
+  startedAt: z.string().nullable(),
+  completedAt: z.string().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -126,6 +134,14 @@ function toWork(row: typeof schema.workItems.$inferSelect): z.infer<typeof workO
     status: row.status,
     detail: row.detail,
     source: row.source,
+    priority: (["low", "normal", "high", "urgent"].includes(row.priority) ? row.priority : "normal") as "low" | "normal" | "high" | "urgent",
+    progress: Math.max(0, Math.min(100, row.progress ?? 0)),
+    dueAt: row.dueAt ?? null,
+    parentKey: row.parentKey ?? null,
+    tags: parseMeta(row.tags).items instanceof Array ? (parseMeta(row.tags).items as string[]) : [],
+    evidence: row.evidence ?? "",
+    startedAt: row.startedAt ?? null,
+    completedAt: row.completedAt ?? null,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
@@ -218,6 +234,12 @@ async function upsertWork(
     detail?: string;
     source?: string;
     externalKey?: string;
+    priority?: "low" | "normal" | "high" | "urgent";
+    progress?: number;
+    dueAt?: string | null;
+    parentKey?: string | null;
+    tags?: string[];
+    evidence?: string;
   },
 ): Promise<number> {
   const db = ctx.db<typeof schema>();
@@ -236,6 +258,14 @@ async function upsertWork(
           status: args.status,
           ...(args.detail !== undefined ? { detail: args.detail } : {}),
           ...(args.nodeId !== null ? { nodeId: args.nodeId } : {}),
+          ...(args.priority !== undefined ? { priority: args.priority } : {}),
+          ...(args.progress !== undefined ? { progress: Math.max(0, Math.min(100, Math.round(args.progress))) } : {}),
+          ...(args.dueAt !== undefined ? { dueAt: args.dueAt } : {}),
+          ...(args.parentKey !== undefined ? { parentKey: args.parentKey } : {}),
+          ...(args.tags !== undefined ? { tags: JSON.stringify({ items: args.tags.slice(0, 20).map(t => t.slice(0, 40)) }) } : {}),
+          ...(args.evidence !== undefined ? { evidence: args.evidence } : {}),
+          ...(args.status === "working" && !existing.startedAt ? { startedAt: now.toISOString() } : {}),
+          ...(args.status === "done" || args.status === "failed" || args.status === "denied" ? { completedAt: now.toISOString(), progress: args.status === "done" ? 100 : existing.progress } : {}),
           updatedAt: now,
         })
         .where(eq(schema.workItems.id, existing.id));
@@ -251,6 +281,14 @@ async function upsertWork(
       detail: args.detail ?? "",
       source: args.source ?? "agent",
       externalKey: args.externalKey ?? null,
+      priority: args.priority ?? "normal",
+      progress: Math.max(0, Math.min(100, Math.round(args.progress ?? (args.status === "done" ? 100 : 0)))),
+      dueAt: args.dueAt ?? null,
+      parentKey: args.parentKey ?? null,
+      tags: JSON.stringify({ items: (args.tags ?? []).slice(0, 20).map(t => t.slice(0, 40)) }),
+      evidence: args.evidence ?? "",
+      startedAt: args.status === "working" ? now.toISOString() : null,
+      completedAt: ["done", "failed", "denied"].includes(args.status) ? now.toISOString() : null,
       createdAt: now,
       updatedAt: now,
     })
@@ -4123,6 +4161,12 @@ export const Actions = {
       status: z.enum(schema.WORK_STATUSES),
       detail: z.string().max(4000).default(""),
       source: z.string().trim().max(40).default("agent"),
+      priority: z.enum(["low", "normal", "high", "urgent"]).optional(),
+      progress: z.number().min(0).max(100).optional(),
+      dueAt: z.string().max(60).nullable().optional(),
+      parentKey: z.string().trim().max(200).nullable().optional(),
+      tags: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
+      evidence: z.string().max(4000).optional(),
     }),
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
@@ -4133,6 +4177,12 @@ export const Actions = {
         detail: args.detail,
         source: args.source,
         externalKey: args.workKey,
+        priority: args.priority,
+        progress: args.progress,
+        dueAt: args.dueAt,
+        parentKey: args.parentKey,
+        tags: args.tags,
+        evidence: args.evidence,
       });
       ctx.invalidateQueries();
       return { id };
