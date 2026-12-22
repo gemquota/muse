@@ -4151,6 +4151,106 @@ export const Actions = {
     },
   }),
 
+  handoffToMainChat: defineAction({
+    description:
+      "Creates a tracked, idempotent handoff asking Gang to publish the supplied instruction as a user-visible message in Muse main chat. Gang must use a real supported main-chat posting capability and report posted/blocked/failed; spawnTask acceptance alone is not proof of posting.",
+    request: z.object({
+      text: z.string().trim().min(1).max(12000),
+      title: z.string().trim().min(1).max(200).default("Main chat handoff"),
+      nodeId: z.number().int().optional(),
+    }),
+    response: z.object({ ok: z.boolean(), workKey: z.string(), error: z.string().nullable() }),
+    async handler(ctx, args) {
+      requireAgentAuthority(ctx);
+      const db = ctx.db<typeof schema>();
+      if (args.nodeId !== undefined) {
+        const [thread] = await db.select().from(schema.nodes).where(eq(schema.nodes.id, args.nodeId)).limit(1);
+        if (!thread || thread.kind !== "chat") throw new Error("That chat no longer exists.");
+        await db.insert(schema.messages).values({
+          nodeId: args.nodeId,
+          role: "user",
+          body: args.text,
+          payload: JSON.stringify({ origin: "main-chat-handoff" }),
+        });
+      }
+      const workKey = `main-chat-handoff:${Date.now()}:${args.nodeId ?? "global"}`;
+      await upsertWork(ctx, {
+        nodeId: args.nodeId ?? null,
+        title: args.title,
+        status: "working",
+        detail: "Gang received the handoff request. Waiting for verified main-chat posting evidence.",
+        source: "handoff",
+        externalKey: workKey,
+        priority: "high",
+        progress: 10,
+        tags: ["main-chat", "handoff"],
+      });
+      const task = [
+        `MAIN-CHAT HANDOFF REQUEST — work key ${workKey}`,
+        `Dayne explicitly asked you to relay the exact instruction below into his Muse main chat as a user-visible message, so he can continue there and commission the work from the main chat.`,
+        `Use a real, supported main-chat message/post action available in your current runtime. Do not invent a deep link, do not treat this task's own spawnTask execution as a main-chat post, and do not claim delivery based on intent.`,
+        `If you can post it, publish the text verbatim (or preserve all instructions without changing their meaning), then call reportMainChatHandoff with state "posted" and evidence that identifies the actual destination/message or other verifiable confirmation.`,
+        `If no supported main-chat posting capability is available, call reportMainChatHandoff with state "blocked" and explain that limitation. Include the exact text below in evidence as a ready-to-copy fallback. Do not silently substitute a Muse hub reply for the main-chat post.`,
+        `If the posting attempt fails, report state "failed" and the concrete error.`,
+        `Always call reportMainChatHandoff with workKey "${workKey}".`,
+        `EXACT INSTRUCTION TO RELAY:`,
+        args.text,
+      ].join("\n\n");
+      const result = await ctx.agent.spawnTask(task, {
+        expectsAction: "reportMainChatHandoff",
+        dedupeKey: workKey,
+      });
+      if (!result.ok) {
+        await upsertWork(ctx, {
+          nodeId: args.nodeId ?? null,
+          title: args.title,
+          status: "failed",
+          detail: `Gang could not start the handoff task: ${result.error}`,
+          source: "handoff",
+          externalKey: workKey,
+          progress: 0,
+          evidence: result.error,
+        });
+        ctx.invalidateQueries();
+        return { ok: false, workKey, error: result.error };
+      }
+      ctx.invalidateQueries();
+      return { ok: true, workKey, error: null };
+    },
+  }),
+
+  reportMainChatHandoff: defineAction({
+    description:
+      "Gang callback for handoffToMainChat. Marks posted only with actual delivery evidence; blocked means no supported posting route was available. This updates the tracked task but does not itself post to main chat.",
+    request: z.object({
+      workKey: z.string().trim().min(1).max(200),
+      state: z.enum(["posted", "blocked", "failed"]),
+      evidence: z.string().trim().min(1).max(4000),
+    }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [existing] = await db.select().from(schema.workItems)
+        .where(eq(schema.workItems.externalKey, args.workKey)).limit(1);
+      if (!existing || existing.source !== "handoff") {
+        throw new Error("Unknown or expired handoff key.");
+      }
+      await upsertWork(ctx, {
+        nodeId: existing.nodeId,
+        title: existing.title,
+        status: args.state === "posted" ? "done" : args.state,
+        detail: args.evidence,
+        source: "handoff",
+        externalKey: args.workKey,
+        priority: existing.priority as "low" | "normal" | "high" | "urgent",
+        progress: args.state === "posted" ? 100 : args.state === "blocked" ? existing.progress : 0,
+        evidence: args.evidence,
+      });
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
   reportWork: defineAction({
     description:
       "Agent callback tracking work in a chat thread: upserts a work item by workKey with status queued|working|blocked|done|failed|proposed|accepted|denied and a detail line (current step, or result with evidence). The thread's work tracker and Home show it live.",
