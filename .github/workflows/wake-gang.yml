@@ -1,0 +1,30 @@
+name: Wake Gang for queued Muse work
+
+on:
+  repository_dispatch:
+    types: [muse_work_queued]
+  push:
+    paths:
+      - "gang-queue/*.json"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gang-wake-${{ github.event.client_payload.task_id || github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  wake-gang:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Wake Gang with task reference
+        env:
+          GANG_WAKE_URL: ${{ secrets.GANG_WAKE_URL }}
+          GANG_WAKE_TOKEN: ${{ secrets.GANG_WAKE_TOKEN }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_EVENT_PATH: ${{ github.event_path }}
+        run: node .github/scripts/wake-gang.mjs
