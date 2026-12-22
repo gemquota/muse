@@ -16,7 +16,14 @@ this repo.
   mode (hands the thread to the owner's full Muse agent with memory,
   connectors, tools and Space-editing privileges). Questionnaire and
   accept/deny work-proposal cards are response UI: the agent asks, the
-  owner answers in-thread. Work tracking shows in-progress/done/blocked.
+  owner answers in-thread. A separate main-chat handoff control asks Gang
+  to publish the exact composer instruction in the real Muse main chat,
+  with posted/blocked/failed evidence rather than optimistic dispatch state.
+- **Task management** — hierarchical parent/child work items with stable
+  keys, lifecycle state, priority, progress, due date, tags, timestamps and
+  completion evidence. Gang reports progress through reportWork; users can
+  raise priority or cancel a tracked item. Cancelling a tracker row does not
+  claim to terminate an already-running external agent process.
 - **Two-way chat sync** — synced threads mirror real Muse chats; peer
   threads message other Muses/people on the owner's Muse network.
 - **Spaces / Goals / Connectors / Library / Ideas / Feed** — grid/list
@@ -43,7 +50,9 @@ this repo.
 - `client/src/` — React app (`App.tsx`, `chat.tsx`, `sections.tsx`,
   `tiles.tsx`, `tree.tsx`, `files.tsx`, `markdown.tsx`, `shared.tsx`)
 - `server/src/actions.ts` — declared actions (getState, saveSync,
-  importHistory, sendMessage, launchSpace, peer sync, folders/nodes CRUD…)
+  importHistory, sendMessage, launchSpace, handoffToMainChat,
+  reportMainChatHandoff, reportWork, manageWorkItem, peer sync,
+  folders/nodes CRUD…)
 - `server/src/schema.ts` + `drizzle/` — SQLite schema and migrations
 - `server/src/catalog.ts` — built-in seed catalog (space/connector names
   and descriptions as of 2026-12-22; replaced by agent sync)
@@ -63,6 +72,14 @@ There are two supported paths; they are deliberately different:
    The `launchSpace` action asks Gang to surface the real Space/link in the
    main chat and records pending/surfaced/failed. This is a platform handoff,
    not browser navigation.
+
+The hub now exposes **Hand off to Gang in main chat** beside the chat
+composer. It dispatches the exact text as a tracked task and asks Gang to
+use a real main-chat posting capability if the current runtime provides one.
+Gang must call reportMainChatHandoff with verified evidence for "posted";
+otherwise it reports "blocked" (with the exact text as a copyable fallback)
+or "failed". A successful spawnTask call is only dispatch acknowledgement,
+never proof that the main-chat message appeared.
 
 The Space SDK source available to this repository does not expose a
 documented arbitrary "post this exact user prompt into the main chat" action.
@@ -91,6 +108,11 @@ the workspace model.
   callback authorization contract must be verified before treating these
   callbacks as independently authenticated endpoints; the public source
   alone cannot prove that boundary.
+- Task cancellation stops tracking and marks the item cancelled; it does not
+  terminate a remote agent task unless the host later exposes a verified
+  cancellation primitive. Parent/child links are stable work keys, not a
+  transactional dependency scheduler. Due dates and priorities are metadata
+  until a scheduler/agent policy consumes them.
 - Build/typecheck verification must run inside the Muse Space host because
   this repository references platform-local SDK/dependency archives. A
   successful public GitHub commit is not a successful platform build.
