@@ -17,6 +17,7 @@ import {
   type ActionsModule,
   type Ctx,
 } from "@hatch/space-sdk";
+import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, inArray, like } from "drizzle-orm";
 import { contracts } from "@space/privileged";
 import * as schema from "./schema";
@@ -265,7 +266,9 @@ async function upsertWork(
           ...(args.tags !== undefined ? { tags: JSON.stringify({ items: args.tags.slice(0, 20).map(t => t.slice(0, 40)) }) } : {}),
           ...(args.evidence !== undefined ? { evidence: args.evidence } : {}),
           ...(args.status === "working" && !existing.startedAt ? { startedAt: now.toISOString() } : {}),
-          ...(args.status === "done" || args.status === "failed" || args.status === "denied" ? { completedAt: now.toISOString(), progress: args.status === "done" ? 100 : existing.progress } : {}),
+          ...(args.status === "done" || args.status === "failed" || args.status === "denied" || args.status === "cancelled" ? { completedAt: now.toISOString(), progress: args.status === "done" ? 100 : existing.progress } : {}),
+          ...(["queued", "working", "blocked", "accepted"].includes(args.status) ? { completedAt: null } : {}),
+          ...(args.status === "working" && existing.completedAt ? { progress: 0 } : {}),
           updatedAt: now,
         })
         .where(eq(schema.workItems.id, existing.id));
@@ -288,7 +291,7 @@ async function upsertWork(
       tags: JSON.stringify({ items: (args.tags ?? []).slice(0, 20).map(t => t.slice(0, 40)) }),
       evidence: args.evidence ?? "",
       startedAt: args.status === "working" ? now.toISOString() : null,
-      completedAt: ["done", "failed", "denied"].includes(args.status) ? now.toISOString() : null,
+      completedAt: ["done", "failed", "denied", "cancelled"].includes(args.status) ? now.toISOString() : null,
       createdAt: now,
       updatedAt: now,
     })
@@ -4173,7 +4176,7 @@ export const Actions = {
           payload: JSON.stringify({ origin: "main-chat-handoff" }),
         });
       }
-      const workKey = `main-chat-handoff:${crypto.randomUUID()}`;
+      const workKey = `main-chat-handoff:${randomUUID()}`;
       await upsertWork(ctx, {
         nodeId: args.nodeId ?? null,
         title: args.title,
@@ -4253,7 +4256,7 @@ export const Actions = {
 
   reportWork: defineAction({
     description:
-      "Agent callback tracking work in a chat thread: upserts a work item by workKey with status queued|working|blocked|done|failed|proposed|accepted|denied and a detail line (current step, or result with evidence). The thread's work tracker and Home show it live.",
+      "Agent callback tracking work in a chat thread: upserts a work item by stable workKey with lifecycle status, priority, progress, due date, parent task key, tags and verified completion evidence. The thread's work tracker and Home show it live.",
     request: z.object({
       nodeId: z.number().int().optional(),
       workKey: z.string().trim().min(1).max(200),
@@ -4322,7 +4325,7 @@ export const Actions = {
 
   clearFinishedWork: defineAction({
     description:
-      "Clears finished tracked-work rows (done/failed/denied) for one thread, or everywhere when nodeId is omitted. Active work is never cleared.",
+      "Clears finished tracked-work rows (done/failed/denied/cancelled) for one thread, or everywhere when nodeId is omitted. Active work is never cleared.",
     request: z.object({ nodeId: z.number().int().optional() }),
     response: z.object({ cleared: z.number() }),
     async handler(ctx, args) {
