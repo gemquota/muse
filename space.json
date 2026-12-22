@@ -1,0 +1,8 @@
+{
+  "description": "A Muse workspace hub recreating chat, spaces, feed, ideas, goals, connectors, library and chat management with nested folder organisation.",
+  "entry": "client/dist/index.html",
+  "name": "Muse",
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "muse"
+}

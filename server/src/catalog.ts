@@ -1,0 +1,86 @@
+// Built-in catalog seed: Dayne's real spaces as scanned from disk at build
+// time (2026-12-22). Applied once on first load; never reapplies after the
+// first agent sync, so user organisation is never reverted. Court's
+// description is blank by rule — its detail stays in Court.
+
+export const CATALOG_AS_OF = "2026-12-22";
+
+export const SPACE_CATALOG: Array<{ slug: string; name: string; description: string }> = [
+  { slug: "3d-vs-4d-organisms", name: "3D vs 4D Organisms", description: "A phone-first comparison of 3D and 4D soft organisms from the Life in Higher Dimensions preprint, with a verdict on the reported speed edge." },
+  { slug: "about-dayne", name: "About Dayne", description: "" },
+  { slug: "alien-ecology", name: "Alien Ecology", description: "" },
+  { slug: "console-visual-upgrades", name: "Console Visual Upgrades", description: "" },
+  { slug: "console", name: "Console", description: "" },
+  { slug: "court", name: "Court", description: "" },
+  { slug: "curiosity", name: "Curiosity", description: "Gang the agent's curiosity and research space: his own research threads, questions, findings and explorations pursued proactively, browsable by Dayne and writable by Gang through declared actions." },
+  { slug: "dissent", name: "Dissent", description: "Gang the agent's dissent space: formal adversarial records of disagreements with Dayne, evidence, decisions and outcome scorekeeping to see who was right, browsable by Dayne and writable by Gang through declared actions." },
+  { slug: "dreaming", name: "Dreaming", description: "Gang the agent's dreaming space: labelled not-fact dream records from nightly consolidation and speculative connections. Dreams propose; they do not execute \u2014 notification is not authorization, and consequential action requires explicit approval recorded on the dream (approved_by, approved_at, approval_reference) before it can be marked approved, acted or verified. Browsable by Dayne and writable " },
+  { slug: "fact-freshness", name: "Fact Freshness", description: "Perishable facts dashboard: facts with source, checked date, expiry and damage rank, overdue recheck queue first, unknown pile for undated facts." },
+  { slug: "field-life-vs-particle-life", name: "Field Life vs Particle Life", description: "Playable comparison: Field Life colour sorting, stripes, gliders vs plain particle life baseline, matched seed/controls, rule provenance." },
+  { slug: "gang-kb", name: "Gang KB", description: "Gang's Memory space, three tabs: Knowledge base (structured context records by project namespace, status codes, provenance, audit trail), Scanner (IN always-loaded memory files vs caps with inline file reading, KB knowledge-base counts/unverified debt/organs outputs; written by the agent via recordScan), and Freshness (perishable facts incorporated from the standalone Fact Freshness space 2026-12-" },
+  { slug: "gang", name: "Gang", description: "" },
+  { slug: "gelatin", name: "Gelatin", description: "A playful interactive gelatin physics toy: a wobbling jelly blob you can poke, stretch, flavour and jiggle." },
+  { slug: "heartbeat", name: "Heartbeat", description: "Gang the agent's heartbeat + telemetry space (Vitals merged 2026-12-15): canonical telemetry event ledger with idempotency keys and derived aggregates, plus pulse/breath/sleep vitals, breath log, silence ratio, arrhythmia events and weekly report cards." },
+  { slug: "hub", name: "Hub", description: "Repo tracker and running log over gemquota and DayneK GitHub repos: dated snapshot counts, moved-this-month, trend, searchable catalogue, persistent running log preserved across weekly refreshes." },
+  { slug: "interiority", name: "Interiority", description: "Gang the agent's interiority meta-space: an organ map of his sibling spaces and systems, plus a structured database of his curiosities, tastes, preferences, moods, self-observations and self-questions, browsable by Dayne and writable by Gang through declared actions." },
+  { slug: "memory-scanner", name: "Memory Scanner", description: "A private tool showing what Gang's always-loaded memory files cost line by line: section sizes against caps, per-section cost, and demotion candidates for the knowledge base, with an evidence ledger dating every measurement." },
+  { slug: "meta", name: "Meta", description: "Meta: Gang's architecture and integrations systems map \u2014 layered diagram (governance, cognitive organs, runtime, integration, control plane), integrations register, and registry/snapshot/observer control-plane detail. Cognitive-organ detail lives in the Organs space." },
+  { slug: "moto-g57-chrome-check", name: "Moto G57 Chrome Check", description: "One-tap check page: installed Chrome version vs 158.0.8127.107 fix, WebGPU availability, GPU adapter, pass/fail." },
+  { slug: "muse", name: "Muse", description: "A Muse workspace hub recreating chat, spaces, feed, ideas, goals, connectors, library and chat management with nested folder organisation." },
+  { slug: "neural-boids-phone-bench", name: "Neural Boids Phone Bench", description: "Phone bench for Neural Boids 10x animals build: Chrome version vs patched threshold, WebGPU adapter check, FPS/STEP, drawn vs alive counts, pass/fail verdict." },
+  { slug: "neural-boids", name: "Neural Boids", description: "" },
+  { slug: "nyx-2", name: "Nyx", description: "Welcoming shared space for Gang and Nyx to collaborate, with shared notes board." },
+  { slug: "nyx", name: "Nyx", description: "A space for Nyx, Gem Quota's Muse, connected with Gang." },
+  { slug: "organs", name: "Organs", description: "Gang's cognitive organs hub: Memory KB, Curiosity, Dissent, Interiority, Dreaming with native graphs and live record viewers." },
+  { slug: "porn-clips-by-topic", name: "Porn Clips by Topic", description: "A space that aggregates adult porn clips by topic for browsing clips by category." },
+  { slug: "projects", name: "Projects", description: "" },
+  { slug: "refugia", name: "Refugia", description: "A playable continuous-agent simulation with neural controllers, a regrowing food field, refugia patches, and on-screen order-parameter, population and mean-energy instrumentation, with seeded replay, an experiment log and a sweep protocol." },
+  { slug: "research", name: "Research", description: "A research space for Dayne's projects: threads per question with findings and conclusions recorded, advanced regularly by Gang's breaths." },
+  { slug: "self", name: "Self", description: "Gang's self-space, live: Curiosity (478 threads nested root\u2192L1\u2192L2\u2192L3, 5 toggle-cycled graph views incl. node map and growth, consolidation roll-up/park mechanisms), Interiority, Dreaming (not-fact, approval-gated) and Dissent tabs, with filters, edit/delete, charts and an audit log. Originals in Library, read-only." },
+  { slug: "simulationation", name: "Simulationation", description: "A bold, dark, phone-first explainer and builder for simulation theory crafting and design, with worked examples, cited evidence, diagrams, and playable simulation controls." },
+  { slug: "space-creation", name: "Space Creation", description: "" },
+  { slug: "space2", name: "Space\u00b2", description: "A combined and upgraded guide and questionnaire for creating new spaces: the space-creation workshop manual merged with the brief builder questionnaire, producing a complete brief for a new space." },
+  { slug: "space3", name: "Space\u00b3", description: "A dark, phone-first interactive questionnaire and workshop space that interrogates Space\u00b2 and produces a concrete improvement plan to make it a better general-purpose tool with more extreme functionality." },
+  { slug: "spaces", name: "Spaces", description: "Comprehensive registry and launcher for all of Dayne's Muse spaces: sidebar + library, combined organs, Library originals and this hub, grouped by placement and category with status, notes and pins." },
+  { slug: "the-brief-builder-questionnaire", name: "The Brief Builder + Questionnaire", description: "" },
+  { slug: "trio-chat", name: "Trio Chat", description: "" },
+  { slug: "vepa-gelatin", name: "VEPA Gelatin", description: "A remake of the VEPA particle simulation rendered with the gelatin.dev 3D engine, with toggleable laws, world parameters and species DNA." },
+  { slug: "vepa-reference", name: "VEPA Reference", description: "A searchable reference for VEPA laws, world parameters, species DNA traits, camera controls, Chaos Mode and the Multiplexer." },
+  { slug: "vepa", name: "VEPA", description: "VEPA artificial-life particle simulation space built from the VEPA Reference: 136 laws, world parameters, species DNA, camera, Chaos Mode and Multiplexer shards." },
+];
+
+// Connector reference catalog. Status reflects the build context on
+// 2026-12-22 (connected flags as reported then); it is labelled with that
+// date in the UI, is user-editable, and agent sync can refresh it. No
+// live connector-status API is reachable from inside an artifact.
+export const CONNECTOR_CATALOG: Array<{ key: string; name: string; blurb: string; status: string }> = [
+  { key: "gmail", name: "Gmail", blurb: "Search, read, draft and send email", status: "connected" },
+  { key: "google-calendar", name: "Google Calendar", blurb: "Calendars, events and free/busy", status: "connected" },
+  { key: "google-drive", name: "Google Drive", blurb: "Files and folders in Drive", status: "connected" },
+  { key: "google-docs", name: "Google Docs", blurb: "Documents and notes", status: "connected" },
+  { key: "google-sheets", name: "Google Sheets", blurb: "Spreadsheets and tabs", status: "connected" },
+  { key: "google-forms", name: "Google Forms", blurb: "Surveys and responses", status: "connected" },
+  { key: "github", name: "GitHub", blurb: "Repos, issues and pull requests", status: "connected" },
+  { key: "vercel", name: "Vercel", blurb: "Deployments, projects and domains", status: "connected" },
+  { key: "zapier", name: "Zapier", blurb: "Automations across connected apps", status: "connected" },
+  { key: "facebook", name: "Facebook", blurb: "Posts, groups, Pages and Marketplace", status: "connected" },
+  { key: "instagram", name: "Instagram", blurb: "Posts, reels, stories and insights", status: "connected" },
+  { key: "threads", name: "Threads", blurb: "Threads posts and feeds", status: "unknown" },
+  { key: "messenger", name: "Messenger", blurb: "Personal Messenger threads", status: "unknown" },
+  { key: "spotify", name: "Spotify", blurb: "Music, playlists and playback", status: "unknown" },
+  { key: "duffel", name: "Duffel", blurb: "Flights, stays and rental cars", status: "unknown" },
+  { key: "flightaware", name: "FlightAware", blurb: "Live flight status and tracks", status: "unknown" },
+  { key: "ticketmaster", name: "Ticketmaster", blurb: "Events, tickets and seats", status: "unknown" },
+  { key: "places", name: "Places Search", blurb: "Places, hours, ratings and reviews", status: "unknown" },
+  { key: "shopify", name: "Shopify", blurb: "Store, products and orders", status: "unknown" },
+  { key: "stripe", name: "Stripe", blurb: "Customers, payments and subscriptions", status: "unknown" },
+  { key: "1password", name: "1Password", blurb: "Saved logins for sign-in", status: "unknown" },
+  { key: "tailscale", name: "Tailscale", blurb: "Private network reachability", status: "unknown" },
+  { key: "health-connect", name: "Health Connect", blurb: "Android health metrics and sleep", status: "unknown" },
+  { key: "apple-health", name: "Apple Health", blurb: "iPhone health metrics and workouts", status: "unknown" },
+  { key: "meta-ads", name: "Meta Business Manager", blurb: "Pages, ad accounts and campaigns", status: "unknown" },
+  { key: "meta-ai", name: "Meta AI", blurb: "Meta AI chats and files", status: "unknown" },
+  { key: "shop-pay", name: "Shop Pay", blurb: "Wallet checkout", status: "unknown" },
+  { key: "ucp", name: "UCP", blurb: "Catalog checkout and orders", status: "unknown" },
+  { key: "shopping-search", name: "Shopping search", blurb: "Product catalog across merchants", status: "unknown" },
+];

@@ -1,0 +1,175 @@
+// Muse hub schema.
+//
+// One unified `nodes` table holds every kind of thing Muse manages —
+// spaces, chats, ideas, goals, connectors, library items and feed topics —
+// so any of them can be filed into the same nested `folders` tree, pinned,
+// archived and searched uniformly. Kind-specific fields live in `meta`
+// (JSON): goal progress/target date, connector status date, space slug
+// placement, etc.
+
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+
+export const folders = sqliteTable("folders", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  parentId: integer("parent_id"),
+  name: text("name").notNull(),
+  color: text("color").notNull().default(""),
+  sort: integer("sort").notNull().default(0),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const NODE_KINDS = [
+  "space",
+  "chat",
+  "idea",
+  "goal",
+  "connector",
+  "library",
+  "feed_topic",
+] as const;
+export type NodeKind = (typeof NODE_KINDS)[number];
+
+export const nodes = sqliteTable("nodes", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  kind: text("kind", { enum: NODE_KINDS }).notNull(),
+  folderId: integer("folder_id"),
+  title: text("title").notNull(),
+  body: text("body").notNull().default(""),
+  status: text("status").notNull().default(""),
+  externalKey: text("external_key"),
+  url: text("url").notNull().default(""),
+  pinned: integer("pinned").notNull().default(0),
+  archived: integer("archived").notNull().default(0),
+  meta: text("meta").notNull().default("{}"),
+  sort: integer("sort").notNull().default(0),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const messages = sqliteTable("messages", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  nodeId: integer("node_id").notNull(),
+  role: text("role", { enum: ["user", "assistant", "system"] }).notNull(),
+  body: text("body").notNull().default(""),
+  // text | questionnaire | work — cards carry their form/proposal in payload.
+  kind: text("kind", { enum: ["text", "questionnaire", "work"] })
+    .notNull()
+    .default("text"),
+  payload: text("payload").notNull().default("{}"),
+  // Imported real Muse history: dedupe key + read-only imported flag.
+  externalKey: text("external_key"),
+  imported: integer("imported").notNull().default(0),
+  state: text("state", { enum: ["done", "pending", "failed"] })
+    .notNull()
+    .default("done"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const feedItems = sqliteTable("feed_items", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  topicId: integer("topic_id").notNull(),
+  title: text("title").notNull(),
+  url: text("url").notNull().default(""),
+  source: text("source").notNull().default(""),
+  snippet: text("snippet").notNull().default(""),
+  publishedAt: text("published_at"),
+  state: text("state", { enum: ["new", "saved", "dismissed"] })
+    .notNull()
+    .default("new"),
+  sort: integer("sort").notNull().default(0),
+  tileW: integer("tile_w").notNull().default(1),
+  tileH: integer("tile_h").notNull().default(1),
+  fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const milestones = sqliteTable("milestones", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  nodeId: integer("node_id").notNull(),
+  title: text("title").notNull(),
+  done: integer("done").notNull().default(0),
+  sort: integer("sort").notNull().default(0),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const WORK_STATUSES = [
+  "queued",
+  "working",
+  "blocked",
+  "done",
+  "failed",
+  "proposed",
+  "accepted",
+  "denied",
+] as const;
+export type WorkStatus = (typeof WORK_STATUSES)[number];
+
+// Tracked work tied to a chat thread: agent tasks, space edits, builds,
+// accepted proposals, sync deliveries. The agent reports progress via
+// reportWork; dispatch points create the initial queued/working row.
+export const workItems = sqliteTable("work_items", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  nodeId: integer("node_id"),
+  title: text("title").notNull(),
+  status: text("status", { enum: WORK_STATUSES }).notNull().default("queued"),
+  detail: text("detail").notNull().default(""),
+  // agent | card | sync | edit | system
+  source: text("source").notNull().default("agent"),
+  // Stable key for upserts (e.g. "msg:123", agent-chosen slug).
+  externalKey: text("external_key"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Files tab (read-only v1): agent-pushed snapshot of ~/workspace + ~/memory.
+// Rows carry a snapshot version; a refresh inserts the new version, flips
+// the version pointer in `meta`, then deletes the old rows — readers only
+// ever see one complete snapshot, and a bad scan keeps the last good one.
+// Secrets are excluded at scan time and re-filtered on ingest; file
+// content is never stored by the snapshot, only by an explicit preview.
+export const fileEntries = sqliteTable("file_entries", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  version: integer("version").notNull(),
+  path: text("path").notNull(),
+  parent: text("parent").notNull().default(""),
+  name: text("name").notNull(),
+  type: text("type", { enum: ["dir", "file", "symlink"] }).notNull(),
+  size: integer("size"),
+  mtime: text("mtime"),
+});
+
+export const filePreviews = sqliteTable("file_previews", {
+  path: text("path").primaryKey(),
+  state: text("state", { enum: ["pending", "done", "failed"] })
+    .notNull()
+    .default("pending"),
+  content: text("content").notNull().default(""),
+  truncated: integer("truncated").notNull().default(0),
+  note: text("note").notNull().default(""),
+  fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const meta = sqliteTable("meta", {
+  key: text("key").primaryKey(),
+  value: text("value").notNull(),
+});

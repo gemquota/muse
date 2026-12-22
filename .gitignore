@@ -1,0 +1,16 @@
+node_modules/
+dist/
+.space-build*/
+.harness/
+audits/
+app.db
+app.db-*
+*.db
+*.db-shm
+*.db-wal
+.env
+.env.*
+*.pem
+*.key
+.tsbuildinfo*
+client/src/assets/spaces/

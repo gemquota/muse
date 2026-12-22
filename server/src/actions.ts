@@ -1,0 +1,3595 @@
+// Muse hub actions.
+//
+// Recreates Muse's surfaces inside one Space: chat (fast model chat via
+// ctx.inference, or full Agent chat via ctx.agent.spawnTask with a callback
+// action), spaces registry, feed (ctx.tool.web_search per topic), ideas,
+// goals, connectors, library, chat management — all fileable into nested
+// folders. The spaces/connectors catalogs seed once from real build-time
+// data (catalog.ts) and refresh through saveSync, which the user's own
+// agent calls after requestSync spawns an inventory task. Sync upserts by
+// external key and never touches folder placement, pins or archives, so
+// Dayne's organisation survives every refresh.
+
+import {
+  defineAction,
+  TOOL_WEB_SEARCH_RESULT_SCHEMA,
+  z,
+  type ActionsModule,
+  type Ctx,
+} from "@hatch/space-sdk";
+import { and, asc, desc, eq, inArray, like } from "drizzle-orm";
+import { contracts } from "@space/privileged";
+import * as schema from "./schema";
+import { CATALOG_AS_OF, CONNECTOR_CATALOG, SPACE_CATALOG } from "./catalog";
+import {
+  FILES_SEED_AS_OF,
+  FILES_SEED_ENTRIES,
+  FILES_SEED_ROOTS,
+  FILES_SEED_SOURCE,
+  FILES_SEED_TOTALS,
+} from "./filesSeed";
+
+const kindSchema = z.enum(schema.NODE_KINDS);
+
+// Authority for invoking Dayne's full-privilege agent (spawnTask paths and
+// queueing outbound sync messages): the verified owner (including his
+// Muse acting from chat or a schedule), or Gem Quota — Dayne explicitly
+// granted Gem Quota full sharing permissions and all owner tasks in his
+// shared spaces (2026-12-22), so their verified Muse ID is allowed by
+// name. Any other collaborator keeps ordinary read/edit access but cannot
+// invoke the owner's agent. Agent callbacks (appendAgentReply, saveSync,
+// importHistory, markMessagesSynced, receivePeerMessages,
+// completeChatSync, reportWork, reportLaunch, postCard) run with no
+// viewer by design and only write validated results.
+const GEM_QUOTA_MUSE_ID =
+  "muse18ukkqhvtvy9xz4nw7a7u93u6j5rp0g5exyqmzzljgyrnxkx8zq3ssf6uns";
+
+function hasAgentAuthority(ctx: Ctx): boolean {
+  const viewer = ctx.viewer;
+  if (!viewer) return false;
+  if (viewer.isOwner) return true;
+  const museId =
+    viewer.source === "peer"
+      ? viewer.museId
+      : viewer.source === "local"
+        ? viewer.onBehalfOf?.museId
+        : undefined;
+  return museId === GEM_QUOTA_MUSE_ID;
+}
+
+function requireAgentAuthority(ctx: Ctx) {
+  if (!hasAgentAuthority(ctx)) {
+    throw new Error(
+      "Only Dayne (or Gem Quota, who Dayne granted owner tasks) can invoke his Muse agent from this hub.",
+    );
+  }
+}
+
+const folderOut = z.object({
+  id: z.number(),
+  parentId: z.number().nullable(),
+  name: z.string(),
+  color: z.string(),
+  sort: z.number(),
+});
+
+const nodeOut = z.object({
+  id: z.number(),
+  kind: kindSchema,
+  folderId: z.number().nullable(),
+  title: z.string(),
+  body: z.string(),
+  status: z.string(),
+  externalKey: z.string().nullable(),
+  url: z.string(),
+  pinned: z.boolean(),
+  archived: z.boolean(),
+  meta: z.string(),
+  sort: z.number(),
+  thumbUrl: z.string().nullable(),
+  iconUrl: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+
+const feedItemOut = z.object({
+  id: z.number(),
+  topicId: z.number(),
+  title: z.string(),
+  url: z.string(),
+  source: z.string(),
+  snippet: z.string(),
+  publishedAt: z.string().nullable(),
+  state: z.enum(["new", "saved", "dismissed"]),
+  sort: z.number(),
+  tileW: z.number(),
+  tileH: z.number(),
+  fetchedAt: z.string(),
+});
+
+const workOut = z.object({
+  id: z.number(),
+  nodeId: z.number().nullable(),
+  title: z.string(),
+  status: z.enum(schema.WORK_STATUSES),
+  detail: z.string(),
+  source: z.string(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+
+function toWork(row: typeof schema.workItems.$inferSelect): z.infer<typeof workOut> {
+  return {
+    id: row.id,
+    nodeId: row.nodeId,
+    title: row.title,
+    status: row.status,
+    detail: row.detail,
+    source: row.source,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
+const milestoneOut = z.object({
+  id: z.number(),
+  nodeId: z.number(),
+  title: z.string(),
+  done: z.boolean(),
+});
+
+type NodeRow = typeof schema.nodes.$inferSelect;
+
+function toNode(
+  row: NodeRow,
+  urls?: { thumbUrl: string | null; iconUrl: string | null },
+): z.infer<typeof nodeOut> {
+  return {
+    id: row.id,
+    kind: row.kind,
+    folderId: row.folderId,
+    title: row.title,
+    body: row.body,
+    status: row.status,
+    externalKey: row.externalKey,
+    url: row.url,
+    pinned: row.pinned === 1,
+    archived: row.archived === 1,
+    meta: row.meta,
+    sort: row.sort,
+    thumbUrl: urls?.thumbUrl ?? null,
+    iconUrl: urls?.iconUrl ?? null,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
+// Chat cards (questionnaires + work proposals) live in messages.payload.
+// The agent may propose either through appendAgentReply; Dayne answers /
+// accepts / denies in the thread, and acceptance dispatches real work.
+const FULL_PRIVILEGE_INSTRUCTIONS = [
+  `You are acting with Dayne's full Muse privileges, exactly as in his main chat: memory, connectors, files, tools, scheduled work, and editing Spaces/artifacts — including this Muse hub Space itself (slug: muse) and any other Space he asks about. If he asks for an edit or an action, actually do it through the normal routes; do not tell him to go elsewhere, and do not treat this thread as sandboxed or read-only.`,
+  `The only limits are the platform's own: approval cards, sharing/permission checks and safety stops still apply wherever Muse requires them. If one blocks you, say so plainly in your reply and mark the work blocked.`,
+  `Format replies in Markdown (headings, lists, tables, code) — the thread renders it.`,
+].join("\n");
+
+const CARD_INSTRUCTIONS = [
+  `RESPONSE CARDS — how you ask Dayne things in this thread: whenever you need his structured input or a decision, do NOT ask as plain text. Attach a questionnaire card instead: call appendAgentReply with cardKind "questionnaire" and cardJson {"title":"...","intro":"...","questions":[{"id":"q1","label":"...","type":"text|choice|multi|scale","options":["..."],"required":true}]}. It renders as an answerable form in the thread; his answers come back to you as a follow-up task.`,
+  `When you want to propose work before doing it (edits, builds, sends, anything consequential or irreversible), attach a work-proposal card instead of doing it first: cardKind "work", cardJson {"title":"...","summary":"what and why","steps":["...","..."]}. It renders with Accept/Deny buttons; Accept dispatches you to execute it, Deny kills it. Do not do proposed work before acceptance. Routine work Dayne directly asked for needs no proposal — just do it and track it.`,
+  `(Equivalent: end your reply text with a fenced \`\`\`questionnaire or \`\`\`work block containing that JSON; the hub converts it to the same card.)`,
+].join("\n");
+
+const WORK_INSTRUCTIONS = [
+  `TRACK YOUR WORK in this thread: call the reportWork action of the muse space as work progresses — {"nodeId":<thread node id>,"workKey":"<stable slug for this job>","title":"<short job title>","status":"working|blocked|done|failed","detail":"<current step, or result with evidence: space slug edited, what changed, links>"}. Report "working" when you start something substantial (edits, builds, sends, research), "blocked" the moment something stops you (approval needed, missing access, decision needed), and "done"/"failed" with the outcome. The thread shows a live work tracker from these reports; stale "working" with no finish reads as a hang, so always close the loop.`,
+].join("\n");
+
+function cardSummary(kind: string, payloadRaw: string): string {
+  const p = parseMeta(payloadRaw);
+  const title = typeof p.title === "string" ? p.title : "card";
+  const status = typeof p.status === "string" ? p.status : "";
+  if (kind === "questionnaire") {
+    const answers =
+      p.answers && typeof p.answers === "object"
+        ? Object.entries(p.answers as Record<string, unknown>)
+            .map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(", ") : String(v)}`)
+            .join("; ")
+        : "";
+    return `[Questionnaire "${title}" — ${status}${answers ? `; answers: ${answers}` : ""}]`;
+  }
+  if (kind === "work") {
+    const note = typeof p.note === "string" && p.note ? `; note: ${p.note}` : "";
+    return `[Work proposal "${title}" — ${status}${note}]`;
+  }
+  return "";
+}
+
+/** Upsert a tracked-work row by external key (or insert when no key). */
+async function upsertWork(
+  ctx: Ctx,
+  args: {
+    nodeId: number | null;
+    title: string;
+    status: schema.WorkStatus;
+    detail?: string;
+    source?: string;
+    externalKey?: string;
+  },
+): Promise<number> {
+  const db = ctx.db<typeof schema>();
+  const now = new Date();
+  if (args.externalKey) {
+    const [existing] = await db
+      .select()
+      .from(schema.workItems)
+      .where(eq(schema.workItems.externalKey, args.externalKey))
+      .limit(1);
+    if (existing) {
+      await db
+        .update(schema.workItems)
+        .set({
+          title: args.title || existing.title,
+          status: args.status,
+          ...(args.detail !== undefined ? { detail: args.detail } : {}),
+          ...(args.nodeId !== null ? { nodeId: args.nodeId } : {}),
+          updatedAt: now,
+        })
+        .where(eq(schema.workItems.id, existing.id));
+      return existing.id;
+    }
+  }
+  const [row] = await db
+    .insert(schema.workItems)
+    .values({
+      nodeId: args.nodeId,
+      title: args.title,
+      status: args.status,
+      detail: args.detail ?? "",
+      source: args.source ?? "agent",
+      externalKey: args.externalKey ?? null,
+      createdAt: now,
+      updatedAt: now,
+    })
+    .returning({ id: schema.workItems.id });
+  return row?.id ?? 0;
+}
+
+/** Insert a pending placeholder and hand a task to Dayne's full agent. */
+async function dispatchAgent(
+  ctx: Ctx,
+  nodeId: number,
+  taskFor: (messageId: number) => string,
+  dedupeKey: string,
+  workTitle?: string,
+): Promise<{ ok: boolean; error: string | null }> {
+  if (!hasAgentAuthority(ctx)) {
+    return {
+      ok: false,
+      error:
+        "Only Dayne (or Gem Quota, who Dayne granted owner tasks) can invoke his Muse agent from this hub.",
+    };
+  }
+  const db = ctx.db<typeof schema>();
+  const [pending] = await db
+    .insert(schema.messages)
+    .values({ nodeId, role: "assistant", body: "", state: "pending" })
+    .returning({ id: schema.messages.id });
+  const messageId = pending?.id ?? 0;
+  if (workTitle) {
+    await upsertWork(ctx, {
+      nodeId,
+      title: workTitle,
+      status: "working",
+      detail: "Handed to your Muse agent.",
+      source: "agent",
+      externalKey: `msg:${messageId}`,
+    });
+  }
+  const result = await ctx.agent.spawnTask(taskFor(messageId), {
+    expectsAction: "appendAgentReply",
+    dedupeKey,
+  });
+  if (!result.ok) {
+    await db
+      .update(schema.messages)
+      .set({ state: "failed", body: `Agent task couldn't start: ${result.error}` })
+      .where(eq(schema.messages.id, messageId));
+    if (workTitle) {
+      await upsertWork(ctx, {
+        nodeId,
+        title: workTitle,
+        status: "failed",
+        detail: `Agent task couldn't start: ${result.error}`,
+        externalKey: `msg:${messageId}`,
+      });
+    }
+    return { ok: false, error: result.error };
+  }
+  return { ok: true, error: null };
+}
+
+// ---- Two-way chat sync + messaging other Muses ---------------------------
+//
+// A Space cannot reach the Muse app's chats or the Muse network directly.
+// The integration is agent-mediated: messages Dayne sends in a linked or
+// peer thread are queued here (payload.syncState="queued"), his own Muse
+// agent (Gang) delivers them into the real chat / to the other Muse and
+// confirms via markMessagesSynced, and new real messages come back through
+// importHistory (linked chats) or receivePeerMessages (other Muses).
+// completeChatSync is the always-called callback that stamps lastSyncAt,
+// so the UI can show honest sync state instead of pretending to be live.
+
+export interface ThreadLink {
+  linked: boolean; // synced from a real Muse chat (externalKey muse-chat:*)
+  peer: string; // slug of another Muse/person, "" when not a peer thread
+  peerLabel: string;
+  court: boolean;
+}
+
+function threadLink(node: NodeRow): ThreadLink {
+  const meta = parseMeta(node.meta);
+  const peer = typeof meta.peer === "string" ? meta.peer : "";
+  return {
+    linked: Boolean(node.externalKey?.startsWith("muse-chat:")),
+    peer,
+    peerLabel: typeof meta.peerLabel === "string" && meta.peerLabel ? meta.peerLabel : peer,
+    // Court detail stays in Court — never synced into this hub.
+    court: /court/i.test(node.title) || /court/i.test(node.externalKey ?? ""),
+  };
+}
+
+function peerSlug(name: string): string {
+  return (
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 60) || "peer"
+  );
+}
+
+function messagePayload(row: typeof schema.messages.$inferSelect): Record<string, unknown> {
+  return parseMeta(row.payload);
+}
+
+async function queuedMessages(ctx: Ctx, nodeId?: number) {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.messages)
+    .where(
+      and(
+        eq(schema.messages.role, "user"),
+        eq(schema.messages.kind, "text"),
+        like(schema.messages.payload, '%"syncState":"queued"%'),
+        ...(nodeId !== undefined ? [eq(schema.messages.nodeId, nodeId)] : []),
+      ),
+    )
+    .orderBy(asc(schema.messages.createdAt), asc(schema.messages.id))
+    .limit(200);
+  return rows;
+}
+
+async function refreshQueuedCount(ctx: Ctx, nodeId: number) {
+  const db = ctx.db<typeof schema>();
+  const queued = await queuedMessages(ctx, nodeId);
+  const [node] = await db
+    .select()
+    .from(schema.nodes)
+    .where(eq(schema.nodes.id, nodeId))
+    .limit(1);
+  if (!node) return;
+  const meta = parseMeta(node.meta);
+  meta.queuedCount = queued.length;
+  await db
+    .update(schema.nodes)
+    .set({ meta: JSON.stringify(meta) })
+    .where(eq(schema.nodes.id, nodeId));
+}
+
+async function patchNodeMeta(ctx: Ctx, nodeId: number, patch: Record<string, unknown>) {
+  const db = ctx.db<typeof schema>();
+  const [node] = await db
+    .select()
+    .from(schema.nodes)
+    .where(eq(schema.nodes.id, nodeId))
+    .limit(1);
+  if (!node) return;
+  const meta = { ...parseMeta(node.meta), ...patch };
+  await db
+    .update(schema.nodes)
+    .set({ meta: JSON.stringify(meta) })
+    .where(eq(schema.nodes.id, nodeId));
+}
+
+function syncInstructionsFor(node: NodeRow, link: ThreadLink): string[] {
+  const target = link.peer
+    ? `the Muse/person "${link.peerLabel}" (peer slug ${link.peer}) over Dayne's Muse network connection to them`
+    : `the real Muse chat "${node.title}" (externalKey ${node.externalKey ?? "none"})`;
+  const fetchStep = link.peer
+    ? `2. RECEIVE: check Dayne's conversation with ${link.peerLabel} for messages FROM them (or their Muse) that are not already in this thread. Push each new one via the receivePeerMessages action of the muse space: {"peer":"${link.peer}","peerLabel":"${link.peerLabel}","messages":[{"id":"<stable id if you have one>","sender":"<who sent it>","text":"...","createdAt":"<ISO>"}]}. Only their messages — never Dayne's own, never invented ones. If there are none, skip this call.`
+    : `2. RECEIVE: read that real chat's recent history with your chat tools (newest ~50 messages is enough; import dedupes) and push it via the importHistory action of the muse space: {"chatNodeId":${node.id},"messages":[{"id":"<stable message id if you have one>","role":"user|assistant","text":"...","createdAt":"<ISO>"}]}. Skip tool/system noise. Messages Dayne sent from this hub that you just delivered will be recognised and not duplicated.`;
+  return [
+    `Thread: "${node.title}" (hub node ${node.id}) ↔ ${target}.`,
+    `1. SEND: call getOutboundMessages on the muse space with {"nodeId":${node.id}} to fetch queued messages Dayne wrote in the hub. Deliver each one, verbatim and in order, as Dayne's message to ${target}. Only after a delivery actually succeeds, confirm it via markMessagesSynced {"messageIds":[<ids>],"status":"sent"}. If a delivery cannot be made (chat not identifiable, peer not connected, no route), mark it {"status":"failed","note":"<why>"} instead — never claim a send that did not happen, and never deliver the same message twice.`,
+    fetchStep,
+    `3. FINISH: call completeChatSync on the muse space with {"nodeId":${node.id},"status":"ok|partial|failed","note":"<one line: what was sent/received, or what blocked it>"}. Always call this, even when there was nothing to do (status "ok", note "nothing new").`,
+  ];
+}
+
+async function dispatchChatSync(
+  ctx: Ctx,
+  node: NodeRow,
+  reason: string,
+  dedupeKey: string,
+): Promise<{ ok: boolean; error: string | null }> {
+  if (!hasAgentAuthority(ctx)) {
+    return {
+      ok: false,
+      error:
+        "Only Dayne (or Gem Quota, who Dayne granted owner tasks) can invoke his Muse agent from this hub.",
+    };
+  }
+  const link = threadLink(node);
+  if (link.court) {
+    return { ok: false, error: "Court stays in Court — that chat is not synced into this hub." };
+  }
+  if (!link.linked && !link.peer) {
+    return {
+      ok: false,
+      error: "This thread isn't linked to a real Muse chat or another Muse yet.",
+    };
+  }
+  const task = [
+    `Two-way sync (${reason}) for a chat thread in Dayne's "Muse" hub Space (slug: muse). You are Dayne's Muse agent Gang; the hub cannot reach Muse chats or other Muses directly, so you are the bridge. Work silently through the hub's actions — do not post a chat report unless something needs Dayne's decision.`,
+    ``,
+    ...syncInstructionsFor(node, link),
+  ].join("\n\n");
+  const result = await ctx.agent.spawnTask(task, {
+    expectsAction: "completeChatSync",
+    dedupeKey,
+  });
+  if (result.ok) {
+    await patchNodeMeta(ctx, node.id, { syncPendingAt: new Date().toISOString() });
+    await upsertWork(ctx, {
+      nodeId: node.id,
+      title: link.peer ? `Sync with ${link.peerLabel}` : `Sync "${node.title}"`,
+      status: "working",
+      detail: "Delivering queued messages and checking for new ones.",
+      source: "sync",
+      externalKey: `sync:${node.id}`,
+    });
+  }
+  return result.ok ? { ok: true, error: null } : { ok: false, error: result.error };
+}
+
+async function getMeta(ctx: Ctx): Promise<Map<string, string>> {
+  const rows = await ctx.db<typeof schema>().select().from(schema.meta);
+  return new Map(rows.map((r) => [r.key, r.value]));
+}
+
+async function setMeta(ctx: Ctx, entries: Record<string, string>) {
+  const db = ctx.db<typeof schema>();
+  for (const [key, value] of Object.entries(entries)) {
+    await db
+      .insert(schema.meta)
+      .values({ key, value })
+      .onConflictDoUpdate({ target: schema.meta.key, set: { value } });
+  }
+}
+
+function parseMeta(raw: string): Record<string, unknown> {
+  try {
+    const v = JSON.parse(raw) as unknown;
+    return v && typeof v === "object" && !Array.isArray(v)
+      ? (v as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Strip repeated kind prefixes ("muse-chat:muse-chat:x" -> "x"). */
+function stripKindPrefix(kind: string, key: string): string {
+  const prefix =
+    kind === "chat"
+      ? "muse-chat:"
+      : kind === "goal"
+        ? "muse-goal:"
+        : kind === "library"
+          ? "muse-library:"
+          : "";
+  if (!prefix) return key;
+  let out = key;
+  while (out.startsWith(prefix)) out = out.slice(prefix.length);
+  return out;
+}
+
+function canonicalExternalKey(kind: string, key: string): string {
+  const bare = stripKindPrefix(kind, key);
+  if (kind === "chat") return `muse-chat:${bare}`;
+  if (kind === "goal") return `muse-goal:${bare}`;
+  if (kind === "library") return `muse-library:${bare}`;
+  return bare;
+}
+
+/**
+ * One-time cleanup (2026-12-23): a sync that passed already-prefixed
+ * external keys created duplicate unfiled chat nodes (227-238) shadowing
+ * the filed originals (104-116) and burying the in-space chat. Merge
+ * duplicates by canonical key, preserving the filed/pinned/message-rich
+ * original and moving any messages across; never delete message content.
+ */
+async function ensureDeduped(ctx: Ctx) {
+  const meta = await getMeta(ctx);
+  if (meta.get("dedupe_v1") === "1") return;
+  const db = ctx.db<typeof schema>();
+  const rows = await db.select().from(schema.nodes);
+  const groups = new Map<string, NodeRow[]>();
+  for (const row of rows) {
+    if (!row.externalKey) continue;
+    const key = `${row.kind}|${canonicalExternalKey(row.kind, row.externalKey)}`;
+    const list = groups.get(key) ?? [];
+    list.push(row);
+    groups.set(key, list);
+  }
+  const messageRows = await db
+    .select({ nodeId: schema.messages.nodeId })
+    .from(schema.messages);
+  const msgCount = new Map<number, number>();
+  for (const m of messageRows) msgCount.set(m.nodeId, (msgCount.get(m.nodeId) ?? 0) + 1);
+
+  for (const [key, list] of groups) {
+    const canonical = key.split("|")[1] ?? "";
+    if (list.length === 1) {
+      const only = list[0];
+      if (only && only.externalKey !== canonical) {
+        await db
+          .update(schema.nodes)
+          .set({ externalKey: canonical })
+          .where(eq(schema.nodes.id, only.id));
+      }
+      continue;
+    }
+    const ranked = [...list].sort((a, b) => {
+      const score = (r: NodeRow) =>
+        (r.folderId !== null ? 4 : 0) +
+        (r.pinned ? 2 : 0) +
+        Math.min(1, msgCount.get(r.id) ?? 0) +
+        (r.archived ? -8 : 0);
+      return score(b) - score(a) || a.id - b.id;
+    });
+    const keeper = ranked[0];
+    if (!keeper) continue;
+    let folderId = keeper.folderId;
+    let pinned = keeper.pinned;
+    for (const dupe of ranked.slice(1)) {
+      if (folderId === null && dupe.folderId !== null) folderId = dupe.folderId;
+      if (!pinned && dupe.pinned) pinned = 1;
+      await db
+        .update(schema.messages)
+        .set({ nodeId: keeper.id })
+        .where(eq(schema.messages.nodeId, dupe.id));
+      await db
+        .update(schema.milestones)
+        .set({ nodeId: keeper.id })
+        .where(eq(schema.milestones.nodeId, dupe.id));
+      await db
+        .update(schema.feedItems)
+        .set({ topicId: keeper.id })
+        .where(eq(schema.feedItems.topicId, dupe.id));
+      await db.delete(schema.nodes).where(eq(schema.nodes.id, dupe.id));
+    }
+    await db
+      .update(schema.nodes)
+      .set({ externalKey: canonical, folderId, pinned })
+      .where(eq(schema.nodes.id, keeper.id));
+  }
+  await setMeta(ctx, { dedupe_v1: "1" });
+}
+
+/**
+ * One-time registry-drift fix (idea 226 phase 1, 2026-12-23): Space
+ * identity is host + space id where known, slug otherwise — slug alone is
+ * not unique across hosts (Dayne's "gang" vs Gem Quota's "gang"). Backfill
+ * meta.slug/host from what the registry already proves, give the three
+ * drift-fix spaces (soft-body/tits/sext, meta.slug only) their external
+ * key, and label the peer Gang with its host. No space id is invented:
+ * only this hub's own id is known here. User edits are never overwritten.
+ */
+async function ensureSpaceIdentity(ctx: Ctx) {
+  const meta = await getMeta(ctx);
+  if (meta.get("space_identity_v2") === "1") return;
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.nodes)
+    .where(eq(schema.nodes.kind, "space"));
+  for (const row of rows) {
+    const m = parseMeta(row.meta);
+    const slug =
+      typeof m.slug === "string" && m.slug
+        ? m.slug
+        : typeof m.spaceSlug === "string" && m.spaceSlug
+          ? m.spaceSlug
+          : row.externalKey && !row.externalKey.includes(":")
+            ? row.externalKey
+            : "";
+    const isPeerGang = row.externalKey === "peer-gang-gem-quota";
+    const patch: Record<string, unknown> = {};
+    if (slug && m.slug !== slug) patch.slug = slug;
+    if (isPeerGang) {
+      if (!m.slug) patch.slug = "gang";
+      if (!m.host) patch.host = "Gem Quota";
+    } else if (!m.host) {
+      // Every other registry entry is one of Dayne's own spaces (disk
+      // catalog / his sidebar registry); peer spaces arrive via saveSync
+      // with their host set.
+      patch.host = "Dayne";
+    }
+    if (slug === "muse" && !m.spaceId) {
+      patch.spaceId = "f135c320-4f94-4fdc-a11f-d15d4d7c5072";
+    }
+    const externalKey =
+      !row.externalKey && slug && !isPeerGang ? slug : row.externalKey;
+    // The peer Gang was flipped to "missing" by an own-spaces inventory
+    // sync that never contained it — that was registry drift, not a
+    // disappearance (it is Gem Quota's shared Space, edit access).
+    const status = isPeerGang && row.status === "missing" ? "active" : row.status;
+    if (
+      Object.keys(patch).length > 0 ||
+      externalKey !== row.externalKey ||
+      status !== row.status
+    ) {
+      await db
+        .update(schema.nodes)
+        .set({ externalKey, status, meta: JSON.stringify({ ...m, ...patch }) })
+        .where(eq(schema.nodes.id, row.id));
+    }
+  }
+  await setMeta(ctx, { space_identity_v2: "1" });
+}
+
+// One-time seed from the real build-time catalogs. Guarded by a meta flag so
+// it can never reapply over user edits or a fresher agent sync.
+async function ensureSeeded(ctx: Ctx) {
+  const meta = await getMeta(ctx);
+  if (meta.get("seeded") === "1") return;
+  const db = ctx.db<typeof schema>();
+  const existing = await db.select({ id: schema.nodes.id }).from(schema.nodes).limit(1);
+  if (existing.length === 0) {
+    const now = new Date();
+    await db.insert(schema.nodes).values([
+      ...SPACE_CATALOG.map((s) => ({
+        kind: "space" as const,
+        title: s.name,
+        body: s.slug === "court" ? "" : s.description,
+        status: "active",
+        externalKey: s.slug,
+        meta: JSON.stringify({ source: "catalog-seed" }),
+        createdAt: now,
+        updatedAt: now,
+      })),
+      ...CONNECTOR_CATALOG.map((c) => ({
+        kind: "connector" as const,
+        title: c.name,
+        body: c.blurb,
+        status: c.status,
+        externalKey: c.key,
+        meta: JSON.stringify({ statusAsOf: CATALOG_AS_OF, source: "catalog-seed" }),
+        createdAt: now,
+        updatedAt: now,
+      })),
+    ]);
+  }
+  await setMeta(ctx, {
+    seeded: "1",
+    catalog_as_of: CATALOG_AS_OF,
+    last_sync_source: "seed",
+  });
+}
+
+async function upsertExternal(
+  ctx: Ctx,
+  kind: schema.NodeKind,
+  externalKey: string,
+  fields: {
+    title: string;
+    body?: string;
+    status?: string;
+    url?: string;
+    metaPatch?: Record<string, unknown>;
+    /** Extra identity match (e.g. a Space known by slug before its
+     * host + space id arrived) so an identity upgrade updates the
+     * existing node instead of duplicating it. */
+    alsoMatch?: (row: NodeRow) => boolean;
+  },
+): Promise<"added" | "updated"> {
+  const db = ctx.db<typeof schema>();
+  const canonical = canonicalExternalKey(kind, externalKey);
+  const candidates = await db
+    .select()
+    .from(schema.nodes)
+    .where(eq(schema.nodes.kind, kind));
+  const row =
+    candidates.find(
+      (r) => r.externalKey && canonicalExternalKey(kind, r.externalKey) === canonical,
+    ) ?? (fields.alsoMatch ? candidates.find(fields.alsoMatch) : undefined);
+  // Empty strings in a meta patch mean "not known this sync", never
+  // "clear what we knew" (host/spaceId must survive a slug-only sync).
+  const metaPatch = Object.fromEntries(
+    Object.entries(fields.metaPatch ?? {}).filter(([, v]) => v !== ""),
+  );
+  const now = new Date();
+  if (!row) {
+    await db.insert(schema.nodes).values({
+      kind,
+      externalKey: canonical,
+      title: fields.title,
+      body: fields.body ?? "",
+      status: fields.status ?? "",
+      url: fields.url ?? "",
+      meta: JSON.stringify({ source: "sync", ...metaPatch }),
+      createdAt: now,
+      updatedAt: now,
+    });
+    return "added";
+  }
+  // Refresh catalog facts only; folder/pin/archive/notes the user set stay.
+  const meta = { ...parseMeta(row.meta), ...metaPatch };
+  // A sync seeing a space again must not resurrect an archive-stamped
+  // history entry (e.g. the Nov 2026 Gang snapshot) back to "active".
+  const status =
+    row.status === "archived-history" && fields.status === "active"
+      ? undefined
+      : fields.status;
+  await db
+    .update(schema.nodes)
+    .set({
+      externalKey: canonical,
+      title: fields.title,
+      ...(fields.body !== undefined && !meta.userEditedBody ? { body: fields.body } : {}),
+      ...(status !== undefined ? { status } : {}),
+      ...(fields.url !== undefined && fields.url ? { url: fields.url } : {}),
+      meta: JSON.stringify(meta),
+      updatedAt: now,
+    })
+    .where(eq(schema.nodes.id, row.id));
+  return "updated";
+}
+
+// ---- Files snapshot (read-only v1, idea 226 phase 2) ---------------------
+//
+// The Space runtime is isolated from the VM, so Files is an agent-pushed
+// snapshot, never live disk access. Allowlist roots only (~/workspace,
+// ~/memory); secrets are excluded by the scanning agent AND re-filtered
+// here on ingest, because a filename alone can leak (Nyx review). A
+// refresh inserts a new snapshot version, flips the meta pointer, then
+// deletes the old rows — readers see one complete snapshot or the last
+// good one, never a half-swapped tree. No file content is stored by the
+// snapshot; previews are fetched explicitly per file, text only, capped.
+
+const FILES_ROOTS = ["workspace", "memory"] as const;
+
+const SECRET_SEGMENT_RE =
+  /^(\.env.*|\.ssh|\.aws|\.gnupg|\.netrc|id_rsa.*|id_ed25519.*|.*credential.*|.*\.pem|.*\.key|.*\.p12|.*secret.*|.*password.*|.*passwd.*|.*token.*|auth\.json|\.npmrc|\.git-credentials)$/i;
+
+function isSecretPath(path: string): boolean {
+  return path.split("/").some((seg) => SECRET_SEGMENT_RE.test(seg));
+}
+
+interface FileEntryIn {
+  path: string;
+  type: "dir" | "file" | "symlink";
+  size: number | null;
+  mtime: string | null;
+}
+
+/** Validate + normalise one snapshot entry; null = rejected. */
+function cleanFileEntry(raw: FileEntryIn): (FileEntryIn & { parent: string; name: string }) | null {
+  const path = raw.path.replace(/^~?\//, "").replace(/\/+$/, "");
+  const segments = path.split("/");
+  if (segments.length < 1 || segments.some((s) => !s || s === "." || s === "..")) return null;
+  if (!(FILES_ROOTS as readonly string[]).includes(segments[0] ?? "")) return null;
+  if (isSecretPath(path)) return null;
+  return {
+    path,
+    type: raw.type,
+    size: raw.type === "file" && typeof raw.size === "number" && raw.size >= 0 ? Math.round(raw.size) : null,
+    mtime: raw.mtime && !Number.isNaN(new Date(raw.mtime).getTime()) ? raw.mtime : null,
+    parent: segments.slice(0, -1).join("/"),
+    name: segments[segments.length - 1] ?? path,
+  };
+}
+
+async function insertFileEntries(
+  ctx: Ctx,
+  version: number,
+  entries: Array<FileEntryIn & { parent: string; name: string }>,
+) {
+  const db = ctx.db<typeof schema>();
+  for (let i = 0; i < entries.length; i += 200) {
+    await db.insert(schema.fileEntries).values(
+      entries.slice(i, i + 200).map((e) => ({
+        version,
+        path: e.path,
+        parent: e.parent,
+        name: e.name,
+        type: e.type,
+        size: e.size,
+        mtime: e.mtime,
+      })),
+    );
+  }
+}
+
+async function ensureFilesSeeded(ctx: Ctx) {
+  const meta = await getMeta(ctx);
+  if (meta.get("files_seeded") === "1") return;
+  const db = ctx.db<typeof schema>();
+  const existing = await db
+    .select({ id: schema.fileEntries.id })
+    .from(schema.fileEntries)
+    .limit(1);
+  if (existing.length === 0) {
+    const entries = FILES_SEED_ENTRIES.map(([path, type, size, mtime]) =>
+      cleanFileEntry({ path, type, size, mtime }),
+    ).filter((e): e is NonNullable<typeof e> => e !== null);
+    // Root rows so the tree has explicit tops.
+    for (const root of FILES_ROOTS) {
+      if (!entries.some((e) => e.path === root)) {
+        entries.push({ path: root, type: "dir", size: null, mtime: null, parent: "", name: root });
+      }
+    }
+    await insertFileEntries(ctx, 1, entries);
+    await setMeta(ctx, {
+      files_version: "1",
+      files_as_of: FILES_SEED_AS_OF,
+      files_source: FILES_SEED_SOURCE,
+      files_totals: JSON.stringify(FILES_SEED_TOTALS),
+      files_roots: JSON.stringify(FILES_SEED_ROOTS),
+      files_refresh_pending_at: "",
+      files_last_error: "",
+    });
+  }
+  await setMeta(ctx, { files_seeded: "1" });
+}
+
+const PREVIEW_TEXT_EXTS = new Set([
+  "md", "txt", "json", "jsonl", "ts", "tsx", "js", "jsx", "mjs", "cjs",
+  "css", "html", "htm", "py", "sh", "bash", "zsh", "toml", "yaml", "yml",
+  "xml", "csv", "tsv", "sql", "rs", "go", "java", "c", "h", "cpp", "hpp",
+  "rb", "php", "swift", "kt", "lua", "ini", "cfg", "conf", "log", "env.example",
+  "gitignore", "dockerignore", "svg",
+]);
+const PREVIEW_MAX_BYTES = 512 * 1024;
+
+function previewRefusal(entry: { path: string; type: string; size: number | null }): string | null {
+  if (entry.type === "dir") return "Folders don't have previews — open it to browse inside.";
+  if (entry.type === "symlink") return "Symlinks aren't previewed (the target could point outside the allowlist roots).";
+  if (isSecretPath(entry.path)) return "That path matches the secret exclusion list and is never previewed.";
+  const name = entry.path.split("/").pop() ?? "";
+  const ext = name.includes(".") ? name.split(".").slice(1).join(".").toLowerCase() : "";
+  const bareExt = name.split(".").pop()?.toLowerCase() ?? "";
+  if (!PREVIEW_TEXT_EXTS.has(ext) && !PREVIEW_TEXT_EXTS.has(bareExt) && !/^(readme|license|makefile|dockerfile)$/i.test(name)) {
+    return "Only text files get previews in v1 — this looks binary or unknown.";
+  }
+  if (entry.size !== null && entry.size > PREVIEW_MAX_BYTES) {
+    return `Too large to preview (${Math.round(entry.size / 1024)} KB; cap ${PREVIEW_MAX_BYTES / 1024} KB).`;
+  }
+  return null;
+}
+
+export const Actions = {
+  getState: defineAction({
+    description:
+      "Loads the whole Muse hub: folder tree, every node (spaces, chats, ideas, goals, connectors, library, feed topics), feed items, milestones and sync provenance.",
+    request: z.object({}),
+    response: z.object({
+      folders: z.array(folderOut),
+      nodes: z.array(nodeOut),
+      feedItems: z.array(feedItemOut),
+      milestones: z.array(milestoneOut),
+      workItems: z.array(workOut),
+      sync: z.object({
+        catalogAsOf: z.string(),
+        lastSyncAt: z.string().nullable(),
+        lastSyncSource: z.string(),
+        syncPendingAt: z.string().nullable(),
+        lastChatSyncAt: z.string().nullable(),
+        chatSyncPendingAt: z.string().nullable(),
+        pendingOutbound: z.number(),
+        linkedChats: z.number(),
+        peerChats: z.number(),
+        filesEntries: z.number(),
+        filesAsOf: z.string().nullable(),
+      }),
+    }),
+    async handler(ctx) {
+      await ensureSeeded(ctx);
+      await ensureDeduped(ctx);
+      await ensureSpaceIdentity(ctx);
+      await ensureFilesSeeded(ctx);
+      const db = ctx.db<typeof schema>();
+      const [folderRows, nodeRows, feedRows, milestoneRows, workRows, meta] = await Promise.all([
+        db.select().from(schema.folders).orderBy(asc(schema.folders.sort), asc(schema.folders.name)),
+        db.select().from(schema.nodes).orderBy(desc(schema.nodes.pinned), desc(schema.nodes.updatedAt)),
+        db
+          .select()
+          .from(schema.feedItems)
+          .orderBy(desc(schema.feedItems.fetchedAt), desc(schema.feedItems.id))
+          .limit(300),
+        db.select().from(schema.milestones).orderBy(asc(schema.milestones.sort), asc(schema.milestones.id)),
+        db
+          .select()
+          .from(schema.workItems)
+          .orderBy(desc(schema.workItems.updatedAt), desc(schema.workItems.id))
+          .limit(80),
+        getMeta(ctx),
+      ]);
+      return {
+        folders: folderRows.map((f) => ({
+          id: f.id,
+          parentId: f.parentId,
+          name: f.name,
+          color: f.color,
+          sort: f.sort,
+        })),
+        nodes: await Promise.all(
+          nodeRows.map(async (row) => {
+            const meta = parseMeta(row.meta);
+            const resolve = async (key: unknown) => {
+              if (typeof key !== "string" || !key) return null;
+              try {
+                return await ctx.blobs.getUrl(key);
+              } catch {
+                return null;
+              }
+            };
+            return toNode(row, {
+              thumbUrl: await resolve(meta.thumbBlobKey),
+              iconUrl: await resolve(meta.iconBlobKey),
+            });
+          }),
+        ),
+        feedItems: feedRows.map((f) => ({
+          id: f.id,
+          topicId: f.topicId,
+          title: f.title,
+          url: f.url,
+          source: f.source,
+          snippet: f.snippet,
+          publishedAt: f.publishedAt,
+          state: f.state,
+          sort: f.sort,
+          tileW: f.tileW,
+          tileH: f.tileH,
+          fetchedAt: f.fetchedAt.toISOString(),
+        })),
+        milestones: milestoneRows.map((m) => ({
+          id: m.id,
+          nodeId: m.nodeId,
+          title: m.title,
+          done: m.done === 1,
+        })),
+        workItems: workRows.map(toWork),
+        sync: {
+          catalogAsOf: meta.get("catalog_as_of") ?? CATALOG_AS_OF,
+          lastSyncAt: meta.get("last_sync_at") ?? null,
+          lastSyncSource: meta.get("last_sync_source") ?? "seed",
+          syncPendingAt: meta.get("sync_pending_at") ?? null,
+          lastChatSyncAt: meta.get("last_chat_sync_at") ?? null,
+          chatSyncPendingAt: meta.get("chat_sync_pending_at") ?? null,
+          pendingOutbound: (await queuedMessages(ctx)).length,
+          linkedChats: nodeRows.filter(
+            (n) => n.kind === "chat" && threadLink(n).linked && !threadLink(n).court,
+          ).length,
+          peerChats: nodeRows.filter((n) => n.kind === "chat" && threadLink(n).peer).length,
+          filesEntries: await (async () => {
+            const version = Number(meta.get("files_version") ?? "0") || 0;
+            if (version <= 0) return 0;
+            const rows = await db
+              .select({ id: schema.fileEntries.id })
+              .from(schema.fileEntries)
+              .where(eq(schema.fileEntries.version, version));
+            return rows.length;
+          })(),
+          filesAsOf: meta.get("files_as_of") ?? null,
+        },
+      };
+    },
+  }),
+
+  // ---- Folders -----------------------------------------------------------
+
+  createFolder: defineAction({
+    description: "Creates a folder, optionally nested inside another folder.",
+    request: z.object({
+      name: z.string().trim().min(1).max(80),
+      parentId: z.number().int().nullable().default(null),
+      color: z.string().max(20).default(""),
+    }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [row] = await db
+        .insert(schema.folders)
+        .values({ name: args.name, parentId: args.parentId, color: args.color })
+        .returning({ id: schema.folders.id });
+      if (!row) throw new Error("Folder was not created.");
+      ctx.invalidateQueries();
+      return { id: row.id };
+    },
+  }),
+
+  updateFolder: defineAction({
+    description: "Renames a folder, recolours it, or moves it under a different parent folder (null = top level).",
+    request: z.object({
+      id: z.number().int(),
+      name: z.string().trim().min(1).max(80).optional(),
+      color: z.string().max(20).optional(),
+      parentId: z.number().int().nullable().optional(),
+    }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      if (args.parentId !== undefined && args.parentId !== null) {
+        // Reject cycles: the new parent must not be the folder or a descendant.
+        const all = await db.select().from(schema.folders);
+        const parentOf = new Map(all.map((f) => [f.id, f.parentId]));
+        let cur: number | null = args.parentId;
+        while (cur !== null) {
+          if (cur === args.id) throw new Error("A folder can't be moved inside itself.");
+          cur = parentOf.get(cur) ?? null;
+        }
+      }
+      await db
+        .update(schema.folders)
+        .set({
+          ...(args.name !== undefined ? { name: args.name } : {}),
+          ...(args.color !== undefined ? { color: args.color } : {}),
+          ...(args.parentId !== undefined ? { parentId: args.parentId } : {}),
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.folders.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  deleteFolder: defineAction({
+    description:
+      "Deletes a folder; its subfolders and filed items move up to the folder's parent (or top level) — nothing inside is deleted.",
+    request: z.object({ id: z.number().int() }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [folder] = await db
+        .select()
+        .from(schema.folders)
+        .where(eq(schema.folders.id, args.id))
+        .limit(1);
+      if (!folder) return { ok: true };
+      await db
+        .update(schema.folders)
+        .set({ parentId: folder.parentId })
+        .where(eq(schema.folders.parentId, args.id));
+      await db
+        .update(schema.nodes)
+        .set({ folderId: folder.parentId })
+        .where(eq(schema.nodes.folderId, args.id));
+      await db.delete(schema.folders).where(eq(schema.folders.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  // ---- Nodes (every kind of item) ----------------------------------------
+
+  createNode: defineAction({
+    description:
+      "Creates an item of any kind (chat, idea, goal, library entry, feed topic, space or connector) optionally filed in a folder.",
+    request: z.object({
+      kind: kindSchema,
+      title: z.string().trim().min(1).max(200),
+      body: z.string().max(20000).default(""),
+      status: z.string().max(40).default(""),
+      url: z.string().max(2000).default(""),
+      folderId: z.number().int().nullable().default(null),
+      metaJson: z.string().max(4000).default("{}"),
+    }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [row] = await db
+        .insert(schema.nodes)
+        .values({
+          kind: args.kind,
+          title: args.title,
+          body: args.body,
+          status: args.status,
+          url: args.url,
+          folderId: args.folderId,
+          meta: JSON.stringify({
+            ...parseMeta(args.metaJson),
+            ...(args.kind === "chat"
+              ? { lastOpenedAt: new Date().toISOString() }
+              : {}),
+          }),
+        })
+        .returning({ id: schema.nodes.id });
+      if (!row) throw new Error("Item was not created.");
+      ctx.invalidateQueries();
+      return { id: row.id };
+    },
+  }),
+
+  updateNode: defineAction({
+    description:
+      "Updates an item: title, notes, status, link, pin, archive, folder placement (null = unfiled), or merges kind-specific meta fields.",
+    request: z.object({
+      id: z.number().int(),
+      title: z.string().trim().min(1).max(200).optional(),
+      body: z.string().max(20000).optional(),
+      status: z.string().max(40).optional(),
+      url: z.string().max(2000).optional(),
+      pinned: z.boolean().optional(),
+      archived: z.boolean().optional(),
+      folderId: z.number().int().nullable().optional(),
+      metaJson: z.string().max(4000).optional(),
+    }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [row] = await db
+        .select()
+        .from(schema.nodes)
+        .where(eq(schema.nodes.id, args.id))
+        .limit(1);
+      if (!row) throw new Error("That item no longer exists.");
+      const meta = parseMeta(row.meta);
+      if (args.metaJson !== undefined) Object.assign(meta, parseMeta(args.metaJson));
+      if (args.body !== undefined) meta.userEditedBody = true;
+      // Court's description is never stored here, even if typed in.
+      const body =
+        row.kind === "space" && row.externalKey === "court" ? "" : args.body;
+      await db
+        .update(schema.nodes)
+        .set({
+          ...(args.title !== undefined ? { title: args.title } : {}),
+          ...(body !== undefined ? { body } : {}),
+          ...(args.status !== undefined ? { status: args.status } : {}),
+          ...(args.url !== undefined ? { url: args.url } : {}),
+          ...(args.pinned !== undefined ? { pinned: args.pinned ? 1 : 0 } : {}),
+          ...(args.archived !== undefined ? { archived: args.archived ? 1 : 0 } : {}),
+          ...(args.folderId !== undefined ? { folderId: args.folderId } : {}),
+          meta: JSON.stringify(meta),
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.nodes.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  deleteNode: defineAction({
+    description: "Permanently deletes an item and its messages, milestones or feed items.",
+    request: z.object({ id: z.number().int() }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await db.delete(schema.messages).where(eq(schema.messages.nodeId, args.id));
+      await db.delete(schema.milestones).where(eq(schema.milestones.nodeId, args.id));
+      await db.delete(schema.feedItems).where(eq(schema.feedItems.topicId, args.id));
+      await db.delete(schema.nodes).where(eq(schema.nodes.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  // ---- Chat ---------------------------------------------------------------
+
+  getThread: defineAction({
+    description:
+      "Loads one chat thread: messages oldest first, plus its tracked work items (agent tasks, edits, builds) newest-updated first.",
+    request: z.object({ nodeId: z.number().int() }),
+    response: z.object({
+      workItems: z.array(workOut),
+      messages: z.array(
+        z.object({
+          id: z.number(),
+          role: z.enum(["user", "assistant", "system"]),
+          body: z.string(),
+          kind: z.enum(["text", "questionnaire", "work"]),
+          payload: z.string(),
+          imported: z.boolean(),
+          state: z.enum(["done", "pending", "failed"]),
+          createdAt: z.string(),
+        }),
+      ),
+    }),
+    async handler(ctx, args) {
+      const rows = await ctx
+        .db<typeof schema>()
+        .select()
+        .from(schema.messages)
+        .where(eq(schema.messages.nodeId, args.nodeId))
+        .orderBy(asc(schema.messages.createdAt), asc(schema.messages.id))
+        .limit(1000);
+      const workRows = await ctx
+        .db<typeof schema>()
+        .select()
+        .from(schema.workItems)
+        .where(eq(schema.workItems.nodeId, args.nodeId))
+        .orderBy(desc(schema.workItems.updatedAt), desc(schema.workItems.id))
+        .limit(50);
+      return {
+        workItems: workRows.map(toWork),
+        messages: rows.map((m) => ({
+          id: m.id,
+          role: m.role,
+          body: m.body,
+          kind: m.kind,
+          payload: m.payload,
+          imported: m.imported === 1,
+          state: m.state,
+          createdAt: m.createdAt.toISOString(),
+        })),
+      };
+    },
+  }),
+
+  sendMessage: defineAction({
+    description:
+      "Sends a chat message. Fast mode replies immediately from the model; Agent mode hands the thread to Dayne's full Muse agent (tools, memory, connectors); Sync mode queues the message for two-way delivery — into the linked real Muse chat, or to the other Muse on a peer thread — and imports any reply. Fast/Agent messages stay inside this hub.",
+    request: z.object({
+      nodeId: z.number().int(),
+      text: z.string().trim().min(1).max(20000),
+      mode: z.enum(["fast", "agent", "sync"]).default("fast"),
+    }),
+    response: z.object({ ok: z.boolean(), pending: z.boolean(), error: z.string().nullable() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [thread] = await db
+        .select()
+        .from(schema.nodes)
+        .where(eq(schema.nodes.id, args.nodeId))
+        .limit(1);
+      if (!thread || thread.kind !== "chat") throw new Error("That chat no longer exists.");
+      const link = threadLink(thread);
+      if (args.mode === "sync" && link.court) {
+        return {
+          ok: false,
+          pending: false,
+          error: "Court stays in Court — that chat is not synced into this hub.",
+        };
+      }
+      if (args.mode === "sync" && !link.linked && !link.peer) {
+        return {
+          ok: false,
+          pending: false,
+          error:
+            "This thread isn't linked to a real Muse chat or another Muse. Sync from Muse first, or start a peer thread with “Message a Muse”.",
+        };
+      }
+      const [sent] = await db
+        .insert(schema.messages)
+        .values({
+          nodeId: args.nodeId,
+          role: "user",
+          body: args.text,
+          payload: JSON.stringify(
+            args.mode === "sync"
+              ? { origin: "space", syncState: "queued" }
+              : { origin: "space", syncState: "local" },
+          ),
+        })
+        .returning({ id: schema.messages.id });
+      const titlePatch =
+        thread.title === "New chat"
+          ? { title: args.text.slice(0, 60) }
+          : {};
+      await db
+        .update(schema.nodes)
+        .set({ ...titlePatch, updatedAt: new Date() })
+        .where(eq(schema.nodes.id, args.nodeId));
+
+      if (args.mode === "sync") {
+        await refreshQueuedCount(ctx, args.nodeId);
+        const r = await dispatchChatSync(
+          ctx,
+          thread,
+          link.peer ? `message to ${link.peerLabel}` : "message to linked chat",
+          `muse-send-${args.nodeId}-${sent?.id ?? Date.now()}`,
+        );
+        ctx.invalidateQueries();
+        // The message stays queued even if dispatch failed; Sync now retries.
+        return r.ok
+          ? { ok: true, pending: true, error: null }
+          : {
+              ok: true,
+              pending: true,
+              error: `Queued, but delivery couldn't start: ${r.error}. It will go on the next sync.`,
+            };
+      }
+
+      const history = await db
+        .select()
+        .from(schema.messages)
+        .where(eq(schema.messages.nodeId, args.nodeId))
+        .orderBy(desc(schema.messages.createdAt), desc(schema.messages.id))
+        .limit(24);
+      const transcript = history
+        .reverse()
+        .filter((m) => m.state === "done" && (m.body || m.kind !== "text"))
+        .map((m) =>
+          m.kind !== "text"
+            ? `${m.role === "user" ? "Dayne" : "Muse"}: ${cardSummary(m.kind, m.payload)}`
+            : `${m.role === "user" ? "Dayne" : "Muse"}: ${m.body}`,
+        )
+        .join("\n\n");
+
+      if (args.mode === "agent") {
+        requireAgentAuthority(ctx);
+        const [pending] = await db
+          .insert(schema.messages)
+          .values({ nodeId: args.nodeId, role: "assistant", body: "", state: "pending" })
+          .returning({ id: schema.messages.id });
+        const messageId = pending?.id ?? 0;
+        await upsertWork(ctx, {
+          nodeId: args.nodeId,
+          title: args.text.slice(0, 90),
+          status: "working",
+          detail: "Agent is on it — full Muse privileges, including edits.",
+          source: "agent",
+          externalKey: `msg:${messageId}`,
+        });
+        const task = [
+          `Dayne is chatting with you inside his "Muse" hub Space (slug: muse), thread "${thread.title}" (node ${args.nodeId}). This is a real Muse chat with him, not a sandbox.`,
+          FULL_PRIVILEGE_INSTRUCTIONS,
+          `Act on his latest message: answer it, and if it asks for an edit, a build, a send or any other action, do that work now. When your reply is ready, save it by calling the appendAgentReply action of the muse space with arguments {"nodeId": ${args.nodeId}, "messageId": ${messageId}, "reply": "<your full reply text in Markdown>"}. That callback is how the reply reaches the thread; do not just answer in this task.`,
+          CARD_INSTRUCTIONS,
+          WORK_INSTRUCTIONS,
+          ``,
+          `Thread so far:`,
+          transcript,
+        ].join("\n");
+        const result = await ctx.agent.spawnTask(task, {
+          expectsAction: "appendAgentReply",
+          dedupeKey: `muse-chat-${args.nodeId}-${messageId}`,
+        });
+        if (!result.ok) {
+          await db
+            .update(schema.messages)
+            .set({ state: "failed", body: `Agent task couldn't start: ${result.error}` })
+            .where(eq(schema.messages.id, messageId));
+          await upsertWork(ctx, {
+            nodeId: args.nodeId,
+            title: args.text.slice(0, 90),
+            status: "failed",
+            detail: `Agent task couldn't start: ${result.error}`,
+            externalKey: `msg:${messageId}`,
+          });
+          ctx.invalidateQueries();
+          return { ok: false, pending: false, error: result.error };
+        }
+        ctx.invalidateQueries();
+        return { ok: true, pending: true, error: null };
+      }
+
+      try {
+        const { reply } = await ctx.inference.complete(
+          `Conversation so far:\n\n${transcript}\n\nReply to Dayne's latest message.`,
+          {
+            schema: z.object({ reply: z.string() }),
+            system:
+              "You are Muse, Dayne's personal agent, chatting inside his Muse hub Space. " +
+              "This fast chat has no tools, memory files or connector access — if Dayne asks for " +
+              "something that needs those, say so plainly and suggest Agent mode (the toggle above " +
+              "the composer). Be direct, concrete and concise; lead with the finding; no filler. " +
+              "Dayne builds artificial-life simulations in Brisbane and values evidence over claims.",
+            timeout_secs: 120,
+          },
+        );
+        await db.insert(schema.messages).values({
+          nodeId: args.nodeId,
+          role: "assistant",
+          body: reply,
+        });
+        ctx.invalidateQueries();
+        return { ok: true, pending: false, error: null };
+      } catch (e) {
+        const message = e instanceof Error ? e.message : String(e);
+        await db.insert(schema.messages).values({
+          nodeId: args.nodeId,
+          role: "assistant",
+          body: `Reply failed: ${message}`,
+          state: "failed",
+        });
+        ctx.invalidateQueries();
+        return { ok: false, pending: false, error: message };
+      }
+    },
+  }),
+
+  appendAgentReply: defineAction({
+    description:
+      "Callback for Agent-mode chat: saves the agent's Markdown reply into the thread (filling the pending placeholder), converts any fenced questionnaire/work blocks — or cardKind/cardJson — into answerable response cards, and closes the tracked-work row for this reply.",
+    request: z.object({
+      nodeId: z.number().int(),
+      messageId: z.number().int(),
+      reply: z.string().min(1).max(60000),
+      cardKind: z.enum(["questionnaire", "work"]).optional(),
+      cardJson: z.string().max(20000).optional(),
+    }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      // Fenced ```questionnaire / ```work JSON blocks become response
+      // cards and are stripped from the visible reply text.
+      const cards: Array<{ kind: "questionnaire" | "work"; card: Record<string, unknown> }> = [];
+      const replyText = args.reply
+        .replace(/```(questionnaire|work)\s*\n([\s\S]*?)```/g, (_m, kind: string, json: string) => {
+          const card = parseMeta(json.trim());
+          if (typeof card.title === "string" && card.title) {
+            cards.push({ kind: kind as "questionnaire" | "work", card });
+            return "";
+          }
+          return _m;
+        })
+        .trim();
+      if (args.cardKind && args.cardJson) {
+        const card = parseMeta(args.cardJson);
+        if (typeof card.title === "string" && card.title) {
+          cards.push({ kind: args.cardKind, card });
+        }
+      }
+      const body = replyText || (cards.length > 0 ? "See below 👇" : args.reply);
+      const [pending] = await db
+        .select()
+        .from(schema.messages)
+        .where(eq(schema.messages.id, args.messageId))
+        .limit(1);
+      if (pending && pending.nodeId === args.nodeId) {
+        await db
+          .update(schema.messages)
+          .set({ body, state: "done" })
+          .where(eq(schema.messages.id, args.messageId));
+      } else {
+        await db.insert(schema.messages).values({
+          nodeId: args.nodeId,
+          role: "assistant",
+          body,
+        });
+      }
+      for (const { kind, card } of cards) {
+        card.status = kind === "work" ? "proposed" : "open";
+        card.createdBy = "agent";
+        if (kind === "questionnaire" && card.sendTo === undefined) {
+          card.sendTo = "agent";
+        }
+        const [cardRow] = await db
+          .insert(schema.messages)
+          .values({
+            nodeId: args.nodeId,
+            role: "assistant",
+            body: String(card.title),
+            kind,
+            payload: JSON.stringify(card),
+          })
+          .returning({ id: schema.messages.id });
+        if (kind === "work" && cardRow) {
+          await upsertWork(ctx, {
+            nodeId: args.nodeId,
+            title: String(card.title).slice(0, 200),
+            status: "proposed",
+            detail:
+              typeof card.summary === "string"
+                ? card.summary.slice(0, 1000)
+                : "Proposed by Muse — Accept or Deny in the thread.",
+            source: "card",
+            externalKey: `card:${cardRow.id}`,
+          });
+        }
+      }
+      // Close this reply's tracked-work row unless the agent already
+      // reported a terminal/blocked state for it.
+      const [workRow] = await db
+        .select()
+        .from(schema.workItems)
+        .where(eq(schema.workItems.externalKey, `msg:${args.messageId}`))
+        .limit(1);
+      if (workRow && (workRow.status === "working" || workRow.status === "queued")) {
+        await upsertWork(ctx, {
+          nodeId: args.nodeId,
+          title: workRow.title,
+          status: cards.some((c) => c.kind === "questionnaire") ? "blocked" : "done",
+          detail: cards.some((c) => c.kind === "questionnaire")
+            ? "Waiting on your answers in the thread."
+            : "Replied in thread.",
+          externalKey: `msg:${args.messageId}`,
+        });
+      }
+      await db
+        .update(schema.nodes)
+        .set({ updatedAt: new Date() })
+        .where(eq(schema.nodes.id, args.nodeId));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  startChatAbout: defineAction({
+    description:
+      "Starts a new chat thread about an existing item (idea, goal, space, library entry…), seeded with its details; optionally hands it straight to the full agent.",
+    request: z.object({
+      nodeId: z.number().int(),
+      prompt: z.string().trim().max(4000).default(""),
+      mode: z.enum(["fast", "agent"]).default("agent"),
+    }),
+    response: z.object({ chatId: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [source] = await db
+        .select()
+        .from(schema.nodes)
+        .where(eq(schema.nodes.id, args.nodeId))
+        .limit(1);
+      if (!source) throw new Error("That item no longer exists.");
+      const [chat] = await db
+        .insert(schema.nodes)
+        .values({
+          kind: "chat",
+          title: source.title.slice(0, 60),
+          folderId: source.folderId,
+          meta: JSON.stringify({
+            aboutNodeId: source.id,
+            aboutKind: source.kind,
+            lastOpenedAt: new Date().toISOString(),
+          }),
+        })
+        .returning({ id: schema.nodes.id });
+      if (!chat) throw new Error("Chat was not created.");
+      const seed = [
+        `About this ${source.kind.replace("_", " ")}: "${source.title}"`,
+        source.body ? source.body : "",
+        source.url ? `Link: ${source.url}` : "",
+        args.prompt,
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+      // Reuse sendMessage's machinery by inserting + dispatching inline.
+      await db.insert(schema.messages).values({ nodeId: chat.id, role: "user", body: seed });
+      if (args.mode === "agent") {
+        requireAgentAuthority(ctx);
+        const [pending] = await db
+          .insert(schema.messages)
+          .values({ nodeId: chat.id, role: "assistant", body: "", state: "pending" })
+          .returning({ id: schema.messages.id });
+        const messageId = pending?.id ?? 0;
+        await upsertWork(ctx, {
+          nodeId: chat.id,
+          title: `${source.title}`.slice(0, 90),
+          status: "working",
+          detail: `Agent working on this ${source.kind.replace("_", " ")}.`,
+          source: "agent",
+          externalKey: `msg:${messageId}`,
+        });
+        const result = await ctx.agent.spawnTask(
+          [
+            `Dayne started a chat in his "Muse" hub Space (slug: muse, thread node ${chat.id}) about a ${source.kind}: "${source.title}".`,
+            FULL_PRIVILEGE_INSTRUCTIONS,
+            `Act on it. If it is an idea he wants built, build it (including creating/editing Spaces) or start the work and report what you did; if it is a question, answer it.`,
+            `Save your reply by calling the appendAgentReply action of the muse space with arguments {"nodeId": ${chat.id}, "messageId": ${messageId}, "reply": "<your full reply text in Markdown>"}.`,
+            CARD_INSTRUCTIONS,
+            WORK_INSTRUCTIONS,
+            ``,
+            seed,
+          ].join("\n"),
+          { expectsAction: "appendAgentReply", dedupeKey: `muse-about-${chat.id}` },
+        );
+        if (!result.ok) {
+          await db
+            .update(schema.messages)
+            .set({ state: "failed", body: `Agent task couldn't start: ${result.error}` })
+            .where(eq(schema.messages.id, messageId));
+        }
+      }
+      ctx.invalidateQueries();
+      return { chatId: chat.id };
+    },
+  }),
+
+  // ---- Feed ---------------------------------------------------------------
+
+  refreshFeed: defineAction({
+    description:
+      "Refreshes feed topics (one, or all when topicId is omitted) from live web search, storing new items and deduping by URL.",
+    request: z.object({ topicId: z.number().int().optional() }),
+    response: z.object({
+      added: z.number(),
+      topics: z.number(),
+      errors: z.array(z.string()),
+    }),
+    async handler(ctx, args) {
+      await ensureSeeded(ctx);
+      const db = ctx.db<typeof schema>();
+      const topics = await db
+        .select()
+        .from(schema.nodes)
+        .where(
+          args.topicId !== undefined
+            ? eq(schema.nodes.id, args.topicId)
+            : and(eq(schema.nodes.kind, "feed_topic"), eq(schema.nodes.archived, 0)),
+        );
+      let added = 0;
+      const errors: string[] = [];
+      for (const topic of topics) {
+        if (topic.kind !== "feed_topic") continue;
+        const query = topic.body.trim() || topic.title;
+        try {
+          const result = await ctx.tool.web_search(query);
+          const content = TOOL_WEB_SEARCH_RESULT_SCHEMA.parse(result.content);
+          const results = content.results ?? [];
+          const existing = await db
+            .select({ url: schema.feedItems.url })
+            .from(schema.feedItems)
+            .where(eq(schema.feedItems.topicId, topic.id));
+          const seen = new Set(existing.map((r) => r.url));
+          const fresh = results.filter((r) => r.url && !seen.has(r.url));
+          if (fresh.length > 0) {
+            await db.insert(schema.feedItems).values(
+              fresh.map((r) => ({
+                topicId: topic.id,
+                title: r.title || r.url || "Untitled",
+                url: r.url ?? "",
+                source: r.source ?? "",
+                snippet: (r.snippet ?? "").slice(0, 600),
+                publishedAt: r.published_at ?? null,
+              })),
+            );
+            added += fresh.length;
+          }
+          const meta = parseMeta(topic.meta);
+          meta.lastRefreshedAt = new Date().toISOString();
+          await db
+            .update(schema.nodes)
+            .set({ meta: JSON.stringify(meta), updatedAt: new Date() })
+            .where(eq(schema.nodes.id, topic.id));
+        } catch (e) {
+          errors.push(
+            `${topic.title}: ${e instanceof Error ? e.message : String(e)}`,
+          );
+        }
+      }
+      ctx.invalidateQueries();
+      return { added, topics: topics.length, errors };
+    },
+  }),
+
+  setFeedItemState: defineAction({
+    description: "Marks a feed item saved or dismissed, or back to new.",
+    request: z.object({
+      id: z.number().int(),
+      state: z.enum(["new", "saved", "dismissed"]),
+    }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      await ctx
+        .db<typeof schema>()
+        .update(schema.feedItems)
+        .set({ state: args.state })
+        .where(eq(schema.feedItems.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  saveFeedToLibrary: defineAction({
+    description: "Saves a feed item into the Library as a link entry and marks the feed item saved.",
+    request: z.object({ id: z.number().int(), folderId: z.number().int().nullable().default(null) }),
+    response: z.object({ libraryId: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [item] = await db
+        .select()
+        .from(schema.feedItems)
+        .where(eq(schema.feedItems.id, args.id))
+        .limit(1);
+      if (!item) throw new Error("That feed item no longer exists.");
+      const [row] = await db
+        .insert(schema.nodes)
+        .values({
+          kind: "library",
+          title: item.title.slice(0, 200),
+          body: item.snippet,
+          url: item.url,
+          folderId: args.folderId,
+          status: "saved",
+          meta: JSON.stringify({ source: item.source, fromFeedItemId: item.id }),
+        })
+        .returning({ id: schema.nodes.id });
+      if (!row) throw new Error("Library entry was not created.");
+      await db
+        .update(schema.feedItems)
+        .set({ state: "saved" })
+        .where(eq(schema.feedItems.id, args.id));
+      ctx.invalidateQueries();
+      return { libraryId: row.id };
+    },
+  }),
+
+  // ---- Goals --------------------------------------------------------------
+
+  addMilestone: defineAction({
+    description: "Adds a milestone to a goal.",
+    request: z.object({
+      nodeId: z.number().int(),
+      title: z.string().trim().min(1).max(200),
+    }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const [row] = await ctx
+        .db<typeof schema>()
+        .insert(schema.milestones)
+        .values({ nodeId: args.nodeId, title: args.title })
+        .returning({ id: schema.milestones.id });
+      if (!row) throw new Error("Milestone was not created.");
+      ctx.invalidateQueries();
+      return { id: row.id };
+    },
+  }),
+
+  setMilestone: defineAction({
+    description: "Marks a milestone done or not done, or deletes it.",
+    request: z.object({
+      id: z.number().int(),
+      done: z.boolean().optional(),
+      remove: z.boolean().default(false),
+    }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      if (args.remove) {
+        await db.delete(schema.milestones).where(eq(schema.milestones.id, args.id));
+      } else if (args.done !== undefined) {
+        await db
+          .update(schema.milestones)
+          .set({ done: args.done ? 1 : 0 })
+          .where(eq(schema.milestones.id, args.id));
+      }
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  promoteIdea: defineAction({
+    description: "Promotes an idea into a goal, keeping its notes and folder, and marks the idea as promoted.",
+    request: z.object({ id: z.number().int() }),
+    response: z.object({ goalId: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [idea] = await db
+        .select()
+        .from(schema.nodes)
+        .where(eq(schema.nodes.id, args.id))
+        .limit(1);
+      if (!idea) throw new Error("That idea no longer exists.");
+      const [goal] = await db
+        .insert(schema.nodes)
+        .values({
+          kind: "goal",
+          title: idea.title,
+          body: idea.body,
+          folderId: idea.folderId,
+          status: "active",
+          meta: JSON.stringify({ fromIdeaId: idea.id, progress: 0 }),
+        })
+        .returning({ id: schema.nodes.id });
+      if (!goal) throw new Error("Goal was not created.");
+      await db
+        .update(schema.nodes)
+        .set({ status: "promoted", updatedAt: new Date() })
+        .where(eq(schema.nodes.id, idea.id));
+      ctx.invalidateQueries();
+      return { goalId: goal.id };
+    },
+  }),
+
+  // ---- Sync with real Muse -------------------------------------------------
+
+  requestSync: defineAction({
+    description:
+      "Asks Dayne's full Muse agent to inventory his real spaces, chats, goals, connectors and library and push them into this hub via saveSync.",
+    request: z.object({}),
+    response: z.object({ ok: z.boolean(), error: z.string().nullable() }),
+    async handler(ctx) {
+      requireAgentAuthority(ctx);
+      await ensureSeeded(ctx);
+      const task = [
+        `Dayne pressed "Sync from Muse" in his "Muse" hub Space (slug: muse). Inventory his real Muse workspace and push it into the hub.`,
+        ``,
+        `Gather, from your own tools and records:`,
+        `1. spaces: every Space he has — slug, name, description (leave Court's description blank; its detail stays in Court). Set host to "Dayne" for his own Spaces; for shared/peer Spaces set host to whose side it lives on (e.g. "Gem Quota") and include spaceId when you know it: slug alone is not unique across hosts, and identity is host + space id where known.`,
+        `2. chats: his recent Muse chats/side chats, including connection chats with other Muses/people — a stable externalKey per chat (the real chat id whenever you have it; two-way message delivery depends on identifying the exact chat later, so never invent an id — fall back to a slug of the title only when no id exists), title. Cap at the 50 most recent. Skip Court.`,
+        `3. goals: his tracked goals — stable externalKey, title, status, and a one-line body if known.`,
+        `4. connectors: each connector you can verify — key (lowercase, hyphenated, e.g. "google-calendar"), status "connected" or "not-connected". Only include ones you actually checked.`,
+        `5. library: saved library items you can enumerate — stable externalKey, title, url if any. Cap at 50.`,
+        ``,
+        `Then call the saveSync action of the muse space ONCE with arguments shaped exactly like:`,
+        `{"spaces":[{"slug":"...","name":"...","description":"...","host":"...","spaceId":"..."}],"chats":[{"externalKey":"...","title":"..."}],"goals":[{"externalKey":"...","title":"...","status":"active","body":"..."}],"connectors":[{"key":"gmail","status":"connected"}],"library":[{"externalKey":"...","title":"...","url":"..."}]}`,
+        `Omit any section you could not verify rather than guessing. The hub upserts by slug/externalKey and preserves Dayne's folders, pins and archives, so a full list is safe.`,
+      ].join("\n");
+      const result = await ctx.agent.spawnTask(task, {
+        expectsAction: "saveSync",
+        dedupeKey: `muse-sync-${new Date().toISOString().slice(0, 13)}`,
+      });
+      if (!result.ok) return { ok: false, error: result.error };
+      await setMeta(ctx, { sync_pending_at: new Date().toISOString() });
+      ctx.invalidateQueries();
+      return { ok: true, error: null };
+    },
+  }),
+
+  saveSync: defineAction({
+    description:
+      "Callback for the agent inventory sync: upserts spaces, chats, goals, connector statuses and library items by external key, preserving folder placement, pins and archives.",
+    request: z.object({
+      spaces: z
+        .array(
+          z.object({
+            slug: z.string().min(1).max(120),
+            name: z.string().min(1).max(200),
+            description: z.string().max(2000).default(""),
+            // Slug is not unique across hosts (Dayne's vs a peer's):
+            // when known, identity is host + space id.
+            host: z.string().max(120).default(""),
+            spaceId: z.string().max(200).default(""),
+          }),
+        )
+        .max(300)
+        .optional(),
+      chats: z
+        .array(
+          z.object({
+            externalKey: z.string().min(1).max(200),
+            title: z.string().min(1).max(200),
+          }),
+        )
+        .max(200)
+        .optional(),
+      goals: z
+        .array(
+          z.object({
+            externalKey: z.string().min(1).max(200),
+            title: z.string().min(1).max(200),
+            status: z.string().max(40).default("active"),
+            body: z.string().max(2000).default(""),
+          }),
+        )
+        .max(200)
+        .optional(),
+      connectors: z
+        .array(
+          z.object({
+            key: z.string().min(1).max(120),
+            status: z.string().max(40),
+          }),
+        )
+        .max(200)
+        .optional(),
+      library: z
+        .array(
+          z.object({
+            externalKey: z.string().min(1).max(200),
+            title: z.string().min(1).max(200),
+            url: z.string().max(2000).default(""),
+            body: z.string().max(2000).default(""),
+          }),
+        )
+        .max(200)
+        .optional(),
+    }),
+    response: z.object({
+      added: z.number(),
+      updated: z.number(),
+      markedMissing: z.number(),
+    }),
+    async handler(ctx, args) {
+      await ensureSeeded(ctx);
+      const db = ctx.db<typeof schema>();
+      let added = 0;
+      let updated = 0;
+      let markedMissing = 0;
+      const tally = (r: "added" | "updated") => {
+        if (r === "added") added += 1;
+        else updated += 1;
+      };
+
+      if (args.spaces && args.spaces.length > 0) {
+        for (const s of args.spaces) {
+          const key = s.host && s.spaceId ? `${s.host}:${s.spaceId}` : s.slug;
+          tally(
+            await upsertExternal(ctx, "space", key, {
+              title: s.name,
+              body: s.slug === "court" ? "" : s.description,
+              status: "active",
+              metaPatch: { slug: s.slug, host: s.host, spaceId: s.spaceId },
+              // Identity upgrade path: a node first known by slug alone
+              // (or host+slug) is the same Space when host + space id
+              // arrive — update it, never duplicate it. Host must agree
+              // when both sides know it, so Dayne's "gang" and Gem
+              // Quota's "gang" stay distinct.
+              alsoMatch: (row) => {
+                const m = parseMeta(row.meta);
+                const rowSlug = typeof m.slug === "string" ? m.slug : "";
+                const rowHost = typeof m.host === "string" ? m.host : "";
+                if (rowSlug !== s.slug) return false;
+                if (s.host && rowHost && s.host !== rowHost) return false;
+                return true;
+              },
+            }),
+          );
+        }
+        // Only a plausibly complete inventory may mark spaces missing,
+        // and only Dayne's own: an inventory of his spaces says nothing
+        // about a peer's shared Space (it must not flip to "missing"
+        // just because his own list doesn't contain it). Match on slug
+        // as well as key so an identity upgrade doesn't orphan the old
+        // slug-keyed row into "missing".
+        if (args.spaces.length >= 5) {
+          const seenKeys = new Set(
+            args.spaces.map((s) => (s.host && s.spaceId ? `${s.host}:${s.spaceId}` : s.slug)),
+          );
+          const seenOwnSlugs = new Set(
+            args.spaces
+              .filter((s) => !s.host || s.host === "Dayne")
+              .map((s) => s.slug),
+          );
+          const rows = await db
+            .select()
+            .from(schema.nodes)
+            .where(eq(schema.nodes.kind, "space"));
+          for (const row of rows) {
+            const m = parseMeta(row.meta);
+            const host = typeof m.host === "string" ? m.host : "";
+            const slug = typeof m.slug === "string" ? m.slug : "";
+            if (host && host !== "Dayne") continue;
+            if (row.status === "missing" || row.status === "archived-history") continue;
+            const seen =
+              (row.externalKey !== null && seenKeys.has(row.externalKey)) ||
+              (slug !== "" && seenOwnSlugs.has(slug));
+            if (!seen) {
+              await db
+                .update(schema.nodes)
+                .set({ status: "missing", updatedAt: new Date() })
+                .where(eq(schema.nodes.id, row.id));
+              markedMissing += 1;
+            }
+          }
+        }
+      }
+      for (const c of args.chats ?? []) {
+        tally(
+          await upsertExternal(ctx, "chat", c.externalKey, {
+            title: c.title,
+            status: "synced",
+          }),
+        );
+      }
+      for (const g of args.goals ?? []) {
+        tally(
+          await upsertExternal(ctx, "goal", g.externalKey, {
+            title: g.title,
+            status: g.status,
+            body: g.body,
+          }),
+        );
+      }
+      for (const c of args.connectors ?? []) {
+        const known = CONNECTOR_CATALOG.find((k) => k.key === c.key);
+        tally(
+          await upsertExternal(ctx, "connector", c.key, {
+            title: known?.name ?? c.key,
+            status: c.status,
+          }),
+        );
+        const [row] = await db
+          .select()
+          .from(schema.nodes)
+          .where(
+            and(eq(schema.nodes.kind, "connector"), eq(schema.nodes.externalKey, c.key)),
+          )
+          .limit(1);
+        if (row) {
+          const meta = parseMeta(row.meta);
+          meta.statusAsOf = new Date().toISOString().slice(0, 10);
+          meta.source = "sync";
+          await db
+            .update(schema.nodes)
+            .set({ meta: JSON.stringify(meta) })
+            .where(eq(schema.nodes.id, row.id));
+        }
+      }
+      for (const l of args.library ?? []) {
+        tally(
+          await upsertExternal(ctx, "library", l.externalKey, {
+            title: l.title,
+            url: l.url,
+            body: l.body,
+            status: "synced",
+          }),
+        );
+      }
+
+      await setMeta(ctx, {
+        last_sync_at: new Date().toISOString(),
+        last_sync_source: "agent-sync",
+        catalog_as_of: new Date().toISOString().slice(0, 10),
+        sync_pending_at: "",
+      });
+      ctx.invalidateQueries();
+      return { added, updated, markedMissing };
+    },
+  }),
+
+  refreshInventory: defineAction({
+    description:
+      "Attempts a live disk scan of sibling spaces; when the isolated runtime can't see them it reports that honestly instead of emptying the registry.",
+    request: z.object({}),
+    response: z.object({
+      ok: z.boolean(),
+      scanned: z.number(),
+      note: z.string(),
+    }),
+    privileged: [contracts.readInventory],
+    async handler(ctx) {
+      await ensureSeeded(ctx);
+      let scan: { scanned_at: string; spaces: Array<{ slug: string; name: string; description: string; runtime: string }> } | null =
+        null;
+      let scanError = "";
+      try {
+        scan = await ctx.executePrivileged(contracts.readInventory, {});
+      } catch (e) {
+        scanError = e instanceof Error ? e.message : String(e);
+      }
+      if (!scan || scan.spaces.length < 5) {
+        return {
+          ok: false,
+          scanned: scan?.spaces.length ?? 0,
+          note: `Live disk scan can't see your other spaces from inside this artifact${scanError ? ` (${scanError})` : ""}. Use "Sync from Muse" — your agent pushes the real inventory in.`,
+        };
+      }
+      for (const s of scan.spaces) {
+        await upsertExternal(ctx, "space", s.slug, {
+          title: s.name,
+          body: s.slug === "court" ? "" : s.description,
+          status: "active",
+        });
+      }
+      await setMeta(ctx, {
+        last_sync_at: scan.scanned_at,
+        last_sync_source: "disk-scan",
+        catalog_as_of: scan.scanned_at.slice(0, 10),
+      });
+      ctx.invalidateQueries();
+      return {
+        ok: true,
+        scanned: scan.spaces.length,
+        note: `Live scan found ${scan.spaces.length} spaces on disk and reconciled the registry.`,
+      };
+    },
+  }),
+
+  // ---- Tile layout (long-press arrange / resize) --------------------------
+
+  reorderNodes: defineAction({
+    description:
+      "Persists a manual tile order: the given item ids get sort positions in array order (long-press drag in any list/grid).",
+    request: z.object({ ids: z.array(z.number().int()).min(1).max(500) }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      for (const [i, id] of args.ids.entries()) {
+        await db
+          .update(schema.nodes)
+          .set({ sort: (i + 1) * 10 })
+          .where(eq(schema.nodes.id, id));
+      }
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  setNodeTile: defineAction({
+    description:
+      "Sets an item tile's grid span (width 1-4, height 1-3) without touching its updated time, so resizing never reorders Recent lists.",
+    request: z.object({
+      id: z.number().int(),
+      tileW: z.number().int().min(1).max(4),
+      tileH: z.number().int().min(1).max(3),
+    }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      await patchNodeMeta(ctx, args.id, { tileW: args.tileW, tileH: args.tileH });
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  reorderFeed: defineAction({
+    description: "Persists a manual order for feed item tiles, in array order.",
+    request: z.object({ ids: z.array(z.number().int()).min(1).max(500) }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      for (const [i, id] of args.ids.entries()) {
+        await db
+          .update(schema.feedItems)
+          .set({ sort: (i + 1) * 10 })
+          .where(eq(schema.feedItems.id, id));
+      }
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  setFeedItemTile: defineAction({
+    description: "Sets a feed item tile's grid span (width 1-4, height 1-3).",
+    request: z.object({
+      id: z.number().int(),
+      tileW: z.number().int().min(1).max(4),
+      tileH: z.number().int().min(1).max(3),
+    }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      await ctx
+        .db<typeof schema>()
+        .update(schema.feedItems)
+        .set({ tileW: args.tileW, tileH: args.tileH })
+        .where(eq(schema.feedItems.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  uploadNodeImage: defineAction({
+    description:
+      "Uploads a thumbnail or icon image for an item; stored as an owned blob and shown on its tile, overriding fetched space art.",
+    request: z.object({
+      id: z.number().int(),
+      slot: z.enum(["thumb", "icon"]),
+      dataBase64: z.string().min(1).max(4_500_000),
+      mimeType: z.string().max(60),
+    }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      if (!["image/png", "image/jpeg", "image/webp", "image/gif"].includes(args.mimeType)) {
+        throw new Error("Use a PNG, JPEG, WebP or GIF image.");
+      }
+      const db = ctx.db<typeof schema>();
+      const [row] = await db
+        .select()
+        .from(schema.nodes)
+        .where(eq(schema.nodes.id, args.id))
+        .limit(1);
+      if (!row) throw new Error("That item no longer exists.");
+      const binary = atob(args.dataBase64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      if (bytes.byteLength === 0 || bytes.byteLength > 3_000_000) {
+        throw new Error("Image must be under 3 MB.");
+      }
+      const key = `nodes/${args.id}/${args.slot}-${Date.now()}`;
+      await ctx.blobs.put(key, bytes, { contentType: args.mimeType });
+      const meta = parseMeta(row.meta);
+      meta[args.slot === "thumb" ? "thumbBlobKey" : "iconBlobKey"] = key;
+      await db
+        .update(schema.nodes)
+        .set({ meta: JSON.stringify(meta), updatedAt: new Date() })
+        .where(eq(schema.nodes.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  clearNodeImage: defineAction({
+    description: "Removes an item's uploaded thumbnail or icon, falling back to fetched art or its chosen glyph.",
+    request: z.object({ id: z.number().int(), slot: z.enum(["thumb", "icon"]) }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [row] = await db
+        .select()
+        .from(schema.nodes)
+        .where(eq(schema.nodes.id, args.id))
+        .limit(1);
+      if (!row) return { ok: true };
+      const meta = parseMeta(row.meta);
+      delete meta[args.slot === "thumb" ? "thumbBlobKey" : "iconBlobKey"];
+      await db
+        .update(schema.nodes)
+        .set({ meta: JSON.stringify(meta), updatedAt: new Date() })
+        .where(eq(schema.nodes.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  launchSpace: defineAction({
+    description:
+      "Open button for a Space: agent-mediated launch. Opening a Space is a platform act, not a page act — there is no verified in-page navigation to another Space — so Dayne's agent surfaces it in the main chat and reports back via reportLaunch. Launch state (pending/surfaced/failed) is stored on the tile; a second press while a launch is pending is a no-op, not a second surfacing.",
+    request: z.object({ id: z.number().int() }),
+    response: z.object({
+      ok: z.boolean(),
+      error: z.string().nullable(),
+      alreadyPending: z.boolean(),
+    }),
+    async handler(ctx, args) {
+      requireAgentAuthority(ctx);
+      const db = ctx.db<typeof schema>();
+      const [row] = await db
+        .select()
+        .from(schema.nodes)
+        .where(eq(schema.nodes.id, args.id))
+        .limit(1);
+      if (!row || row.kind !== "space") throw new Error("That space no longer exists.");
+      const meta = parseMeta(row.meta);
+      const slug = typeof meta.slug === "string" ? meta.slug : (row.externalKey ?? "");
+      const host = typeof meta.host === "string" ? meta.host : "";
+      const spaceId = typeof meta.spaceId === "string" ? meta.spaceId : "";
+      // Repeated taps while pending must not queue repeated surfacings.
+      const launchAt =
+        typeof meta.launchAt === "string" ? new Date(meta.launchAt).getTime() : 0;
+      if (meta.launchState === "pending" && Date.now() - launchAt < 10 * 60 * 1000) {
+        return { ok: true, error: null, alreadyPending: true };
+      }
+      await patchNodeMeta(ctx, args.id, {
+        launchState: "pending",
+        launchAt: new Date().toISOString(),
+        launchNote: "",
+      });
+      const result = await ctx.agent.spawnTask(
+        [
+          `Dayne pressed Open on the Space "${row.title}"${slug ? ` (slug: ${slug})` : ""}${host ? ` on host ${host}` : ""}${spaceId ? ` (space id: ${spaceId})` : ""} in his Muse hub.`,
+          `Surface that Space for him in the main chat now so he can tap straight in (shared Spaces open from their muse-shared:// link in chat — opening is a platform act, so present the real Space/link, never a fabricated URL), with at most a one-line note. Do not edit the Space, and do not start other work.`,
+          `Then report the outcome by calling the reportLaunch action of the muse space with {"id": ${args.id}, "state": "surfaced", "note": "<where you surfaced it>"} — or "failed" with the reason if you could not surface it. Always call it; the tile shows pending until you do.`,
+        ].join("\n\n"),
+        {
+          expectsAction: "reportLaunch",
+          dedupeKey: `muse-launch-${args.id}-${Math.floor(Date.now() / 15000)}`,
+        },
+      );
+      if (!result.ok) {
+        await patchNodeMeta(ctx, args.id, {
+          launchState: "failed",
+          launchAt: new Date().toISOString(),
+          launchNote: result.error,
+        });
+        ctx.invalidateQueries();
+        return { ok: false, error: result.error, alreadyPending: false };
+      }
+      ctx.invalidateQueries();
+      return { ok: true, error: null, alreadyPending: false };
+    },
+  }),
+
+  reportLaunch: defineAction({
+    description:
+      "Agent callback for launchSpace: marks a Space tile's launch surfaced or failed, with a note. The tile shows this state instead of pretending navigation happened.",
+    request: z.object({
+      id: z.number().int(),
+      state: z.enum(["surfaced", "failed"]),
+      note: z.string().trim().max(500).default(""),
+    }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      await patchNodeMeta(ctx, args.id, {
+        launchState: args.state,
+        launchAt: new Date().toISOString(),
+        launchNote: args.note,
+      });
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  // ---- Files (read-only snapshot browser) --------------------------------
+
+  getFiles: defineAction({
+    description:
+      "Loads the Files snapshot: every entry (path, type, size, mtime) from the last good agent scan of ~/workspace + ~/memory, with its as-of time, source, full-depth totals and refresh state. Read-only; no file content.",
+    request: z.object({}),
+    response: z.object({
+      asOf: z.string().nullable(),
+      source: z.string(),
+      version: z.number(),
+      totals: z.object({ files: z.number(), dirs: z.number() }),
+      roots: z.array(
+        z.object({ root: z.string(), filesTotal: z.number(), dirsTotal: z.number() }),
+      ),
+      refreshPendingAt: z.string().nullable(),
+      lastError: z.string(),
+      entries: z.array(
+        z.object({
+          path: z.string(),
+          parent: z.string(),
+          name: z.string(),
+          type: z.enum(["dir", "file", "symlink"]),
+          size: z.number().nullable(),
+          mtime: z.string().nullable(),
+        }),
+      ),
+    }),
+    async handler(ctx) {
+      await ensureFilesSeeded(ctx);
+      const meta = await getMeta(ctx);
+      const version = Number(meta.get("files_version") ?? "0") || 0;
+      const rows =
+        version > 0
+          ? await ctx
+              .db<typeof schema>()
+              .select()
+              .from(schema.fileEntries)
+              .where(eq(schema.fileEntries.version, version))
+              .orderBy(asc(schema.fileEntries.path))
+          : [];
+      const parseJson = <T,>(raw: string | undefined, fallback: T): T => {
+        try {
+          return raw ? (JSON.parse(raw) as T) : fallback;
+        } catch {
+          return fallback;
+        }
+      };
+      return {
+        asOf: meta.get("files_as_of") ?? null,
+        source: meta.get("files_source") ?? "",
+        version,
+        totals: parseJson(meta.get("files_totals"), { files: 0, dirs: 0 }),
+        roots: parseJson(meta.get("files_roots"), []),
+        refreshPendingAt: meta.get("files_refresh_pending_at") || null,
+        lastError: meta.get("files_last_error") ?? "",
+        entries: rows.map((r) => ({
+          path: r.path,
+          parent: r.parent,
+          name: r.name,
+          type: r.type,
+          size: r.size,
+          mtime: r.mtime,
+        })),
+      };
+    },
+  }),
+
+  requestFilesRefresh: defineAction({
+    description:
+      "Refresh button for Files: asks Dayne's agent to re-scan ~/workspace + ~/memory (allowlist roots, secrets and heavy trees excluded) and push a new snapshot via saveFilesSnapshot. The current snapshot stays visible until the new one lands whole.",
+    request: z.object({}),
+    response: z.object({ ok: z.boolean(), error: z.string().nullable() }),
+    async handler(ctx) {
+      requireAgentAuthority(ctx);
+      await ensureFilesSeeded(ctx);
+      const task = [
+        `Dayne pressed Refresh in the Files tab of his "Muse" hub Space (slug: muse). Re-scan his files and push a fresh read-only snapshot.`,
+        ``,
+        `Scan ONLY these allowlist roots: ~/workspace and ~/memory. Nothing outside them, ever.`,
+        `Exclude, at every depth: secrets (.env*, credentials*, .ssh, .aws, .gnupg, .netrc, *.pem, *.key, *.p12, id_rsa*, anything with secret/password/token in its name, auth.json, .npmrc) and heavy/generated trees (node_modules, .git, .venv*, agents, ts-spaces/*/node_modules, space_data, dist, build caches). This hub is shared with Gem Quota at edit access, so the tree you push is visible to them: when in doubt, exclude.`,
+        `Do not follow symlinks; record them as type "symlink" with no target. Hidden files/dirs: include with their real names (the UI badges and can hide them) unless they match the secret exclusions.`,
+        `Entries: every dir/file/symlink to depth 3 below each root (root itself = depth 0), each {path, type, size (files), mtime (files, ISO)}. Paths relative like "workspace/kb/notes.md" / "memory/MEMORY.md" — no leading ~/ and no absolute paths. Also count full-depth totals per root (filesTotal, dirsTotal) under the same exclusions. Cap entries at 15000; if you would exceed that, drop to depth 2 and say so in source.`,
+        `No file contents in the snapshot — names, types, sizes, mtimes only.`,
+        ``,
+        `Then call the saveFilesSnapshot action of the muse space ONCE with arguments shaped exactly like:`,
+        `{"generatedAt":"<ISO time of scan>","source":"agent scan <date>, depth 3","roots":[{"root":"workspace","filesTotal":0,"dirsTotal":0},{"root":"memory","filesTotal":0,"dirsTotal":0}],"entries":[{"path":"workspace","type":"dir"},{"path":"workspace/kb/notes.md","type":"file","size":1234,"mtime":"<ISO>"}]}`,
+        `The hub re-filters secrets and rejects paths outside the roots; a scan that comes back implausibly small is refused and the last good snapshot kept, so send the real complete list.`,
+      ].join("\n");
+      const result = await ctx.agent.spawnTask(task, {
+        expectsAction: "saveFilesSnapshot",
+        dedupeKey: `muse-files-refresh-${new Date().toISOString().slice(0, 13)}`,
+      });
+      if (!result.ok) return { ok: false, error: result.error };
+      await setMeta(ctx, { files_refresh_pending_at: new Date().toISOString() });
+      ctx.invalidateQueries();
+      return { ok: true, error: null };
+    },
+  }),
+
+  saveFilesSnapshot: defineAction({
+    description:
+      "Agent callback for the Files refresh: validates a scanned snapshot (allowlist roots, secret re-filter), swaps it in atomically by version, and keeps the last good snapshot if the scan is implausible.",
+    request: z.object({
+      generatedAt: z.string().max(60),
+      source: z.string().max(300).default("agent scan"),
+      roots: z
+        .array(
+          z.object({
+            root: z.string().max(40),
+            filesTotal: z.number().int().min(0),
+            dirsTotal: z.number().int().min(0),
+          }),
+        )
+        .max(4),
+      entries: z
+        .array(
+          z.object({
+            path: z.string().min(1).max(600),
+            type: z.enum(["dir", "file", "symlink"]),
+            size: z.number().min(0).nullable().optional(),
+            mtime: z.string().max(60).nullable().optional(),
+          }),
+        )
+        .min(1)
+        .max(20000),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      kept: z.number(),
+      rejected: z.number(),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      await ensureFilesSeeded(ctx);
+      const cleaned: Array<FileEntryIn & { parent: string; name: string }> = [];
+      const seenPaths = new Set<string>();
+      let rejected = 0;
+      for (const raw of args.entries) {
+        const entry = cleanFileEntry({
+          path: raw.path,
+          type: raw.type,
+          size: raw.size ?? null,
+          mtime: raw.mtime ?? null,
+        });
+        if (!entry || seenPaths.has(entry.path)) {
+          rejected += 1;
+          continue;
+        }
+        seenPaths.add(entry.path);
+        cleaned.push(entry);
+      }
+      for (const root of FILES_ROOTS) {
+        if (!seenPaths.has(root)) {
+          cleaned.push({ path: root, type: "dir", size: null, mtime: null, parent: "", name: root });
+          seenPaths.add(root);
+        }
+      }
+      const rootsPresent = FILES_ROOTS.every((root) =>
+        cleaned.some((e) => e.path.startsWith(`${root}/`)),
+      );
+      // Keep-last-good: a truncated/failed scan never replaces a real tree.
+      if (cleaned.length < 50 || !rootsPresent) {
+        const error = `Scan refused (${cleaned.length} usable entries${rootsPresent ? "" : ", a root was empty"}) — last good snapshot kept.`;
+        await setMeta(ctx, { files_last_error: error, files_refresh_pending_at: "" });
+        ctx.invalidateQueries();
+        return { ok: false, kept: 0, rejected, error };
+      }
+      const meta = await getMeta(ctx);
+      const oldVersion = Number(meta.get("files_version") ?? "0") || 0;
+      const newVersion = oldVersion + 1;
+      await insertFileEntries(ctx, newVersion, cleaned);
+      const totals = {
+        files: args.roots.reduce((n, r) => n + r.filesTotal, 0),
+        dirs: args.roots.reduce((n, r) => n + r.dirsTotal, 0),
+      };
+      const asOf = Number.isNaN(new Date(args.generatedAt).getTime())
+        ? new Date().toISOString()
+        : args.generatedAt;
+      // Flip the pointer only once the new version is fully inserted.
+      await setMeta(ctx, {
+        files_version: String(newVersion),
+        files_as_of: asOf,
+        files_source: args.source,
+        files_totals: JSON.stringify(totals),
+        files_roots: JSON.stringify(
+          args.roots.filter((r) => (FILES_ROOTS as readonly string[]).includes(r.root)),
+        ),
+        files_refresh_pending_at: "",
+        files_last_error: "",
+      });
+      if (oldVersion > 0 && oldVersion !== newVersion) {
+        await ctx
+          .db<typeof schema>()
+          .delete(schema.fileEntries)
+          .where(eq(schema.fileEntries.version, oldVersion));
+      }
+      ctx.invalidateQueries();
+      return { ok: true, kept: cleaned.length, rejected, error: null };
+    },
+  }),
+
+  requestFilePreview: defineAction({
+    description:
+      "Load-preview button for one Files entry: asks Dayne's agent to read that single text file (allowlist roots only, secrets/symlinks/binaries refused, capped) and save it via saveFilePreview. Nothing is read until Dayne explicitly asks.",
+    request: z.object({ path: z.string().min(1).max(600) }),
+    response: z.object({ ok: z.boolean(), error: z.string().nullable() }),
+    async handler(ctx, args) {
+      requireAgentAuthority(ctx);
+      await ensureFilesSeeded(ctx);
+      const meta = await getMeta(ctx);
+      const version = Number(meta.get("files_version") ?? "0") || 0;
+      const [entry] = await ctx
+        .db<typeof schema>()
+        .select()
+        .from(schema.fileEntries)
+        .where(
+          and(eq(schema.fileEntries.version, version), eq(schema.fileEntries.path, args.path)),
+        )
+        .limit(1);
+      if (!entry) return { ok: false, error: "That path isn't in the current snapshot." };
+      const refusal = previewRefusal(entry);
+      if (refusal) return { ok: false, error: refusal };
+      const db = ctx.db<typeof schema>();
+      await db
+        .insert(schema.filePreviews)
+        .values({ path: args.path, state: "pending", content: "", truncated: 0, note: "", fetchedAt: new Date() })
+        .onConflictDoUpdate({
+          target: schema.filePreviews.path,
+          set: { state: "pending", content: "", truncated: 0, note: "", fetchedAt: new Date() },
+        });
+      const task = [
+        `Dayne explicitly asked to preview one file from the Files tab of his "Muse" hub Space (slug: muse): ~/${args.path}`,
+        `Read that single file only. Rules: it must resolve inside ~/workspace or ~/memory — if it is a symlink, or resolves outside those roots, or matches secret patterns (.env*, credentials, .ssh, tokens, *.pem/*.key, secret/password in the name), do NOT read it; report failed with the reason. If it is binary or over 512 KB, report failed instead of dumping it.`,
+        `This hub is shared with Gem Quota at edit access, so the preview you save is visible to them — Dayne asked for this file knowing that; still, never include credential values if the file unexpectedly contains any: redact those lines and note the redaction.`,
+        `Cap content at 20000 characters; set truncated true if you cut it.`,
+        `Then call the saveFilePreview action of the muse space ONCE with {"path": ${JSON.stringify(args.path)}, "state": "done", "content": "<file text>", "truncated": false, "note": ""} — or state "failed" with the reason in note and empty content. Always call it; the preview shows pending until you do.`,
+      ].join("\n\n");
+      const result = await ctx.agent.spawnTask(task, {
+        expectsAction: "saveFilePreview",
+        dedupeKey: `muse-file-preview-${args.path}-${Math.floor(Date.now() / 60000)}`,
+      });
+      if (!result.ok) {
+        await db
+          .update(schema.filePreviews)
+          .set({ state: "failed", note: result.error, fetchedAt: new Date() })
+          .where(eq(schema.filePreviews.path, args.path));
+        ctx.invalidateQueries();
+        return { ok: false, error: result.error };
+      }
+      ctx.invalidateQueries();
+      return { ok: true, error: null };
+    },
+  }),
+
+  saveFilePreview: defineAction({
+    description:
+      "Agent callback for requestFilePreview: stores the capped text preview (or the failure reason) for one file path.",
+    request: z.object({
+      path: z.string().min(1).max(600),
+      state: z.enum(["done", "failed"]),
+      content: z.string().max(40000).default(""),
+      truncated: z.boolean().default(false),
+      note: z.string().max(1000).default(""),
+    }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      if (isSecretPath(args.path)) return { ok: false };
+      const content = args.state === "done" ? args.content.slice(0, 30000) : "";
+      await ctx
+        .db<typeof schema>()
+        .insert(schema.filePreviews)
+        .values({
+          path: args.path,
+          state: args.state,
+          content,
+          truncated: args.truncated || args.content.length > 30000 ? 1 : 0,
+          note: args.note,
+          fetchedAt: new Date(),
+        })
+        .onConflictDoUpdate({
+          target: schema.filePreviews.path,
+          set: {
+            state: args.state,
+            content,
+            truncated: args.truncated || args.content.length > 30000 ? 1 : 0,
+            note: args.note,
+            fetchedAt: new Date(),
+          },
+        });
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  getFilePreview: defineAction({
+    description:
+      "Loads the stored preview state for one file path (pending/done/failed), or null if none was ever requested.",
+    request: z.object({ path: z.string().min(1).max(600) }),
+    response: z.object({
+      preview: z
+        .object({
+          state: z.enum(["pending", "done", "failed"]),
+          content: z.string(),
+          truncated: z.boolean(),
+          note: z.string(),
+          fetchedAt: z.string(),
+        })
+        .nullable(),
+    }),
+    async handler(ctx, args) {
+      const [row] = await ctx
+        .db<typeof schema>()
+        .select()
+        .from(schema.filePreviews)
+        .where(eq(schema.filePreviews.path, args.path))
+        .limit(1);
+      return {
+        preview: row
+          ? {
+              state: row.state,
+              content: row.content,
+              truncated: row.truncated === 1,
+              note: row.note,
+              fetchedAt: row.fetchedAt.toISOString(),
+            }
+          : null,
+      };
+    },
+  }),
+
+  // ---- Chat branching + cards ---------------------------------------------
+
+  branchChat: defineAction({
+    description:
+      "Branches a chat thread: copies messages up to the given message (or the whole thread) into a new thread linked to its parent.",
+    request: z.object({
+      nodeId: z.number().int(),
+      fromMessageId: z.number().int().optional(),
+      title: z.string().trim().max(200).optional(),
+    }),
+    response: z.object({ chatId: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [thread] = await db
+        .select()
+        .from(schema.nodes)
+        .where(eq(schema.nodes.id, args.nodeId))
+        .limit(1);
+      if (!thread || thread.kind !== "chat") throw new Error("That chat no longer exists.");
+      const rows = await db
+        .select()
+        .from(schema.messages)
+        .where(eq(schema.messages.nodeId, args.nodeId))
+        .orderBy(asc(schema.messages.createdAt), asc(schema.messages.id))
+        .limit(1000);
+      const cut =
+        args.fromMessageId !== undefined
+          ? rows.filter((m) => m.id <= (args.fromMessageId ?? 0))
+          : rows;
+      const [chat] = await db
+        .insert(schema.nodes)
+        .values({
+          kind: "chat",
+          title: (args.title || `Branch: ${thread.title}`).slice(0, 200),
+          folderId: thread.folderId,
+          meta: JSON.stringify({
+            branchOf: thread.id,
+            branchFromMessageId: args.fromMessageId ?? null,
+            lastOpenedAt: new Date().toISOString(),
+          }),
+        })
+        .returning({ id: schema.nodes.id });
+      if (!chat) throw new Error("Branch was not created.");
+      const copies = cut
+        .filter((m) => m.state !== "pending")
+        .map((m) => ({
+          nodeId: chat.id,
+          role: m.role,
+          body: m.body,
+          kind: m.kind,
+          // A branch copy must never inherit queued delivery state, or the
+          // same message would be delivered twice.
+          payload: (() => {
+            const p = messagePayload(m);
+            if (p.syncState === "queued" || p.syncState === "failed") {
+              p.syncState = "local";
+            }
+            return JSON.stringify(p);
+          })(),
+          externalKey: m.externalKey ? `branch:${chat.id}:${m.externalKey}` : null,
+          imported: m.imported,
+          state: m.state,
+          createdAt: m.createdAt,
+        }));
+      if (copies.length > 0) await db.insert(schema.messages).values(copies);
+      await db.insert(schema.messages).values({
+        nodeId: chat.id,
+        role: "system",
+        body: `Branched from "${thread.title}"${args.fromMessageId ? " at the marked message" : ""}. The original thread is untouched.`,
+      });
+      ctx.invalidateQueries();
+      return { chatId: chat.id };
+    },
+  }),
+
+  postCard: defineAction({
+    description:
+      "Agent-facing: Muse posts a questionnaire (asking Dayne structured questions) or a work proposal (Accept/Deny) into a chat thread as a response card. Dayne answers in the thread and the response is dispatched back to the agent. Not a composer feature for Dayne.",
+    request: z.object({
+      nodeId: z.number().int(),
+      cardKind: z.enum(["questionnaire", "work"]),
+      title: z.string().trim().min(1).max(200),
+      summary: z.string().max(4000).default(""),
+      steps: z.array(z.string().trim().min(1).max(500)).max(20).default([]),
+      questions: z
+        .array(
+          z.object({
+            label: z.string().trim().min(1).max(500),
+            type: z.enum(["text", "choice", "multi", "scale"]).default("text"),
+            options: z.array(z.string().trim().min(1).max(200)).max(12).default([]),
+            required: z.boolean().default(false),
+          }),
+        )
+        .max(12)
+        .default([]),
+      sendTo: z.enum(["agent", "none"]).default("agent"),
+    }),
+    response: z.object({ messageId: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [thread] = await db
+        .select()
+        .from(schema.nodes)
+        .where(eq(schema.nodes.id, args.nodeId))
+        .limit(1);
+      if (!thread || thread.kind !== "chat") throw new Error("That chat no longer exists.");
+      if (args.cardKind === "questionnaire" && args.questions.length === 0) {
+        throw new Error("Add at least one question.");
+      }
+      const payload =
+        args.cardKind === "questionnaire"
+          ? {
+              title: args.title,
+              intro: args.summary,
+              questions: args.questions.map((q, i) => ({ id: `q${i + 1}`, ...q })),
+              status: "open",
+              sendTo: args.sendTo,
+              createdBy: "agent",
+            }
+          : {
+              title: args.title,
+              summary: args.summary,
+              steps: args.steps,
+              status: "proposed",
+              createdBy: "agent",
+            };
+      const [row] = await db
+        .insert(schema.messages)
+        .values({
+          nodeId: args.nodeId,
+          role: "user",
+          body: args.title,
+          kind: args.cardKind,
+          payload: JSON.stringify(payload),
+        })
+        .returning({ id: schema.messages.id });
+      if (!row) throw new Error("Card was not posted.");
+      if (args.cardKind === "work") {
+        await upsertWork(ctx, {
+          nodeId: args.nodeId,
+          title: args.title,
+          status: "proposed",
+          detail: args.summary || "Proposed by Muse — Accept or Deny in the thread.",
+          source: "card",
+          externalKey: `card:${row.id}`,
+        });
+      }
+      await db
+        .update(schema.nodes)
+        .set({ updatedAt: new Date() })
+        .where(eq(schema.nodes.id, args.nodeId));
+      ctx.invalidateQueries();
+      return { messageId: row.id };
+    },
+  }),
+
+  respondCard: defineAction({
+    description:
+      "Answers a questionnaire or accepts/denies a work card. Accepting dispatches the work to Dayne's full agent; questionnaire answers go to the agent unless the card says otherwise; denying just records the decision.",
+    request: z.object({
+      messageId: z.number().int(),
+      response: z.enum(["accept", "deny", "answer"]),
+      answersJson: z.string().max(20000).default("{}"),
+      note: z.string().trim().max(2000).default(""),
+    }),
+    response: z.object({ ok: z.boolean(), dispatched: z.boolean(), error: z.string().nullable() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [card] = await db
+        .select()
+        .from(schema.messages)
+        .where(eq(schema.messages.id, args.messageId))
+        .limit(1);
+      if (!card || card.kind === "text") throw new Error("That card no longer exists.");
+      const payload = parseMeta(card.payload);
+      const title = typeof payload.title === "string" ? payload.title : card.body;
+      let dispatched = false;
+      let dispatchError: string | null = null;
+
+      if (card.kind === "work") {
+        if (payload.status !== "proposed") {
+          return { ok: false, dispatched: false, error: `Already ${String(payload.status)}.` };
+        }
+        payload.status = args.response === "accept" ? "accepted" : "denied";
+        if (args.note) payload.note = args.note;
+        await db
+          .update(schema.messages)
+          .set({ payload: JSON.stringify(payload) })
+          .where(eq(schema.messages.id, card.id));
+        await db.insert(schema.messages).values({
+          nodeId: card.nodeId,
+          role: "system",
+          body:
+            args.response === "accept"
+              ? `Accepted: ${title}. Handing it to your agent.`
+              : `Denied: ${title}.${args.note ? ` Reason: ${args.note}` : ""}`,
+        });
+        await upsertWork(ctx, {
+          nodeId: card.nodeId,
+          title: title.slice(0, 200),
+          status: args.response === "accept" ? "accepted" : "denied",
+          detail:
+            args.response === "accept"
+              ? "Accepted — agent dispatched."
+              : `Denied by Dayne.${args.note ? ` ${args.note}` : ""}`,
+          source: "card",
+          externalKey: `card:${card.id}`,
+        });
+        if (args.response === "accept") {
+          const steps = Array.isArray(payload.steps)
+            ? (payload.steps as unknown[]).map(String)
+            : [];
+          const summary = typeof payload.summary === "string" ? payload.summary : "";
+          const r = await dispatchAgent(
+            ctx,
+            card.nodeId,
+            (messageId) =>
+              [
+                `Dayne ACCEPTED this work proposal in his Muse hub chat (thread node ${card.nodeId}): "${title}".`,
+                summary ? `Summary: ${summary}` : "",
+                steps.length ? `Steps:\n${steps.map((s, i) => `${i + 1}. ${s}`).join("\n")}` : "",
+                args.note ? `His note on accepting: ${args.note}` : "",
+                FULL_PRIVILEGE_INSTRUCTIONS,
+                `Do the work now. Report what you did, with evidence, by calling the appendAgentReply action of the muse space with {"nodeId": ${card.nodeId}, "messageId": ${messageId}, "reply": "<your report in Markdown>"}. Also close the tracked work: reportWork {"nodeId":${card.nodeId},"workKey":"card:${card.id}","title":"${title.replace(/"/g, "'")}","status":"done|blocked|failed","detail":"<outcome with evidence>"}.`,
+                CARD_INSTRUCTIONS,
+                WORK_INSTRUCTIONS,
+              ]
+                .filter(Boolean)
+                .join("\n\n"),
+            `muse-work-${card.id}`,
+            title.slice(0, 90),
+          );
+          dispatched = r.ok;
+          dispatchError = r.error;
+        }
+      } else {
+        // questionnaire
+        if (payload.status === "answered") {
+          return { ok: false, dispatched: false, error: "Already answered." };
+        }
+        const answers = parseMeta(args.answersJson);
+        payload.answers = answers;
+        payload.status = "answered";
+        await db
+          .update(schema.messages)
+          .set({ payload: JSON.stringify(payload) })
+          .where(eq(schema.messages.id, card.id));
+        const questions = Array.isArray(payload.questions)
+          ? (payload.questions as Array<Record<string, unknown>>)
+          : [];
+        const lines = questions.map((q) => {
+          const v = answers[String(q.id ?? "")];
+          return `- ${String(q.label ?? q.id)}: ${Array.isArray(v) ? v.join(", ") : String(v ?? "—")}`;
+        });
+        await db.insert(schema.messages).values({
+          nodeId: card.nodeId,
+          role: "system",
+          body: `Questionnaire answered: ${title}\n${lines.join("\n")}`,
+        });
+        if (payload.sendTo !== "none") {
+          const r = await dispatchAgent(
+            ctx,
+            card.nodeId,
+            (messageId) =>
+              [
+                `Dayne answered the questionnaire "${title}" in his Muse hub chat (thread node ${card.nodeId}):`,
+                lines.join("\n"),
+                FULL_PRIVILEGE_INSTRUCTIONS,
+                `Act on these answers / reply in context — including doing any edit or work they imply. Save your reply by calling the appendAgentReply action of the muse space with {"nodeId": ${card.nodeId}, "messageId": ${messageId}, "reply": "<your reply in Markdown>"}.`,
+                CARD_INSTRUCTIONS,
+                WORK_INSTRUCTIONS,
+              ].join("\n\n"),
+            `muse-questionnaire-${card.id}`,
+            `Answers: ${title}`.slice(0, 90),
+          );
+          dispatched = r.ok;
+          dispatchError = r.error;
+        }
+      }
+      await db
+        .update(schema.nodes)
+        .set({ updatedAt: new Date() })
+        .where(eq(schema.nodes.id, card.nodeId));
+      ctx.invalidateQueries();
+      return { ok: true, dispatched, error: dispatchError };
+    },
+  }),
+
+
+  importHistory: defineAction({
+    description:
+      "Imports real Muse chat history into a synced chat thread, idempotently. Call with {chatNodeId} or {externalKey} (the synced chat's key, with or without the muse-chat: prefix; add title to create the node if missing) and messages:[{id?, role:'user'|'assistant'|'system', text, createdAt?}]. Dedupes by message id, else timestamp+role+text hash, so re-imports only add what's new. Imported messages display as a read-only history section and stay branchable.",
+    request: z.object({
+      chatNodeId: z.number().int().optional(),
+      externalKey: z.string().min(1).max(200).optional(),
+      title: z.string().trim().max(200).optional(),
+      messages: z
+        .array(
+          z.object({
+            id: z.string().max(200).optional(),
+            role: z.enum(["user", "assistant", "system"]),
+            text: z.string().max(60000),
+            createdAt: z.string().max(60).optional(),
+          }),
+        )
+        .min(1)
+        .max(1000),
+    }),
+    response: z.object({
+      chatNodeId: z.number(),
+      imported: z.number(),
+      skipped: z.number(),
+      total: z.number(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      let thread: NodeRow | undefined;
+      if (args.chatNodeId !== undefined) {
+        [thread] = await db
+          .select()
+          .from(schema.nodes)
+          .where(eq(schema.nodes.id, args.chatNodeId))
+          .limit(1);
+      } else if (args.externalKey) {
+        const canonical = canonicalExternalKey("chat", args.externalKey);
+        const rows = await db
+          .select()
+          .from(schema.nodes)
+          .where(eq(schema.nodes.kind, "chat"));
+        thread = rows.find(
+          (r) => r.externalKey && canonicalExternalKey("chat", r.externalKey) === canonical,
+        );
+        if (!thread && args.title) {
+          const [created] = await db
+            .insert(schema.nodes)
+            .values({
+              kind: "chat",
+              title: args.title,
+              status: "synced",
+              externalKey: canonicalExternalKey("chat", args.externalKey),
+              meta: JSON.stringify({ source: "history-import" }),
+            })
+            .returning();
+          thread = created;
+        }
+      }
+      if (!thread || thread.kind !== "chat") {
+        throw new Error(
+          "Chat not found — pass chatNodeId, or externalKey of a synced chat (plus title to create it).",
+        );
+      }
+      if (threadLink(thread).court) {
+        throw new Error("Court stays in Court — its history is not imported into this hub.");
+      }
+      const existingRows = await db
+        .select()
+        .from(schema.messages)
+        .where(eq(schema.messages.nodeId, thread.id));
+      const existing = existingRows;
+      const seen = new Set(
+        existing.map((r) => r.externalKey).filter((k): k is string => Boolean(k)),
+      );
+      const hash = (text: string) => {
+        let h = 5381;
+        for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) >>> 0;
+        return h.toString(36);
+      };
+      let imported = 0;
+      let skipped = 0;
+      const rows: Array<typeof schema.messages.$inferInsert> = [];
+      // Echo guard: a message Dayne sent from this hub and the agent
+      // delivered into the real chat comes back in the imported history.
+      // Match it to the hub copy (marking it sent) instead of duplicating.
+      const echoPool = existingRows.filter((r) => {
+        const p = messagePayload(r);
+        return (
+          r.role === "user" &&
+          p.origin === "space" &&
+          (p.syncState === "queued" || p.syncState === "sent")
+        );
+      });
+      for (const m of args.messages) {
+        if (!m.text.trim()) {
+          skipped += 1;
+          continue;
+        }
+        const key = m.id
+          ? `msg:${m.id}`
+          : `ts:${m.createdAt ?? ""}|${m.role}|${hash(m.text)}`;
+        if (seen.has(key)) {
+          skipped += 1;
+          continue;
+        }
+        if (m.role === "user") {
+          const echoIdx = echoPool.findIndex((r) => r.body.trim() === m.text.trim());
+          if (echoIdx >= 0) {
+            const echo = echoPool.splice(echoIdx, 1)[0];
+            if (echo) {
+              const payload = messagePayload(echo);
+              payload.syncState = "sent";
+              payload.syncedAt = new Date().toISOString();
+              await db
+                .update(schema.messages)
+                .set({ externalKey: key, payload: JSON.stringify(payload) })
+                .where(eq(schema.messages.id, echo.id));
+              seen.add(key);
+              skipped += 1;
+              continue;
+            }
+          }
+        }
+        seen.add(key);
+        const when = m.createdAt ? new Date(m.createdAt) : new Date();
+        rows.push({
+          nodeId: thread.id,
+          role: m.role,
+          body: m.text,
+          kind: "text",
+          externalKey: key,
+          imported: 1,
+          state: "done",
+          createdAt: Number.isFinite(when.getTime()) ? when : new Date(),
+        });
+        imported += 1;
+      }
+      if (rows.length > 0) await db.insert(schema.messages).values(rows);
+      const all = await db
+        .select({ id: schema.messages.id })
+        .from(schema.messages)
+        .where(
+          and(eq(schema.messages.nodeId, thread.id), eq(schema.messages.imported, 1)),
+        );
+      const meta = parseMeta(thread.meta);
+      meta.historyImportedAt = new Date().toISOString();
+      meta.historyCount = all.length;
+      meta.lastSyncAt = new Date().toISOString();
+      meta.lastSyncStatus = "ok";
+      await db
+        .update(schema.nodes)
+        .set({ meta: JSON.stringify(meta), updatedAt: new Date() })
+        .where(eq(schema.nodes.id, thread.id));
+      await refreshQueuedCount(ctx, thread.id);
+      ctx.invalidateQueries();
+      return { chatNodeId: thread.id, imported, skipped, total: all.length };
+    },
+  }),
+
+  requestHistoryImport: defineAction({
+    description:
+      "Fetch-history button: asks Dayne's Muse agent to read the real Muse chat behind a synced thread and import its history via importHistory.",
+    request: z.object({ nodeId: z.number().int() }),
+    response: z.object({ ok: z.boolean(), error: z.string().nullable() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [thread] = await db
+        .select()
+        .from(schema.nodes)
+        .where(eq(schema.nodes.id, args.nodeId))
+        .limit(1);
+      if (!thread || thread.kind !== "chat") throw new Error("That chat no longer exists.");
+      requireAgentAuthority(ctx);
+      const result = await ctx.agent.spawnTask(
+        [
+          `Dayne pressed "Fetch history" on the synced chat "${thread.title}" in his Muse hub (slug: muse, thread node ${thread.id}, externalKey ${thread.externalKey ?? "none"}).`,
+          `Read that real Muse chat's history with your chat tools (main + side chats are readable), then import it by calling the importHistory action of the muse space with {"chatNodeId": ${thread.id}, "messages": [{"id": "<stable message id if you have one>", "role": "user|assistant", "text": "...", "createdAt": "<ISO timestamp>"}]}.`,
+          `Import is idempotent (dedupes by id / timestamp+role+text), so include the full history you can read, oldest first, up to 1000 messages. Skip tool/system noise; keep Dayne's and Muse's actual messages. If you cannot identify or read that chat, say so in the main chat instead of guessing.`,
+        ].join("\n\n"),
+        {
+          expectsAction: "importHistory",
+          dedupeKey: `muse-history-${thread.id}-${new Date().toISOString().slice(0, 13)}`,
+        },
+      );
+      return result.ok ? { ok: true, error: null } : { ok: false, error: result.error };
+    },
+  }),
+
+
+  touchChat: defineAction({
+    description:
+      "Marks a chat as just opened so it stays pinned to the top of the thread sidebar/list across reloads and background syncs.",
+    request: z.object({ id: z.number().int() }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [row] = await db
+        .select()
+        .from(schema.nodes)
+        .where(eq(schema.nodes.id, args.id))
+        .limit(1);
+      if (!row || row.kind !== "chat") return { ok: false };
+      const meta = parseMeta(row.meta);
+      meta.lastOpenedAt = new Date().toISOString();
+      await db
+        .update(schema.nodes)
+        .set({ meta: JSON.stringify(meta) })
+        .where(eq(schema.nodes.id, args.id));
+      return { ok: true };
+    },
+  }),
+
+  // ---- Two-way chat sync + other Muses ------------------------------------
+  //
+  // Linked threads (synced from real Muse chats) and peer threads (another
+  // Muse/person, e.g. Nyx · Gem Quota) sync both ways through Dayne's own
+  // agent: outbound messages queue here, the agent delivers and confirms,
+  // inbound messages are imported/received with dedupe. See helpers above.
+
+  startPeerChat: defineAction({
+    description:
+      "Opens (or creates) a peer thread for messaging another Muse/person by name, e.g. Nyx. Sending in Sync mode delivers via Dayne's Muse network connection; replies are checked on sync.",
+    request: z.object({
+      peer: z.string().trim().min(1).max(80),
+      label: z.string().trim().max(120).default(""),
+    }),
+    response: z.object({ chatId: z.number(), created: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const slug = peerSlug(args.peer);
+      const label = args.label || args.peer;
+      const chats = await db
+        .select()
+        .from(schema.nodes)
+        .where(eq(schema.nodes.kind, "chat"));
+      const existing = chats.find(
+        (n) => threadLink(n).peer === slug || n.externalKey === `peer:${slug}`,
+      );
+      if (existing) {
+        await patchNodeMeta(ctx, existing.id, {
+          lastOpenedAt: new Date().toISOString(),
+        });
+        ctx.invalidateQueries();
+        return { chatId: existing.id, created: false };
+      }
+      const [row] = await db
+        .insert(schema.nodes)
+        .values({
+          kind: "chat",
+          title: label,
+          status: "peer",
+          externalKey: `peer:${slug}`,
+          meta: JSON.stringify({
+            peer: slug,
+            peerLabel: label,
+            source: "peer",
+            queuedCount: 0,
+            lastOpenedAt: new Date().toISOString(),
+          }),
+        })
+        .returning({ id: schema.nodes.id });
+      if (!row) throw new Error("Peer thread was not created.");
+      await db.insert(schema.messages).values({
+        nodeId: row.id,
+        role: "system",
+        body: `Peer thread with ${label}. Messages you send here queue and are delivered by your Muse agent over your Muse network connection; replies from ${label} are pulled in on Sync now, when you open the thread, and on the scheduled check. Delivery is confirmed per message — queued means not sent yet.`,
+      });
+      ctx.invalidateQueries();
+      return { chatId: row.id, created: true };
+    },
+  }),
+
+  requestChatSync: defineAction({
+    description:
+      "Sync now for one linked or peer thread: Dayne's agent delivers queued outbound messages, imports new real messages (or checks the peer for replies), and stamps the thread's sync state.",
+    request: z.object({ nodeId: z.number().int() }),
+    response: z.object({ ok: z.boolean(), error: z.string().nullable() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [thread] = await db
+        .select()
+        .from(schema.nodes)
+        .where(eq(schema.nodes.id, args.nodeId))
+        .limit(1);
+      if (!thread || thread.kind !== "chat") throw new Error("That chat no longer exists.");
+      // Failed deliveries get another chance on an explicit sync.
+      const failed = await db
+        .select()
+        .from(schema.messages)
+        .where(
+          and(
+            eq(schema.messages.nodeId, args.nodeId),
+            eq(schema.messages.role, "user"),
+            like(schema.messages.payload, '%"syncState":"failed"%'),
+          ),
+        );
+      for (const m of failed) {
+        const payload = messagePayload(m);
+        payload.syncState = "queued";
+        delete payload.syncNote;
+        await db
+          .update(schema.messages)
+          .set({ payload: JSON.stringify(payload) })
+          .where(eq(schema.messages.id, m.id));
+      }
+      if (failed.length > 0) await refreshQueuedCount(ctx, args.nodeId);
+      const queued = await queuedMessages(ctx, args.nodeId);
+      const r = await dispatchChatSync(
+        ctx,
+        thread,
+        "manual sync",
+        queued.length > 0
+          ? `muse-sync-${args.nodeId}-${queued.map((m) => m.id).join("-")}`
+          : `muse-sync-${args.nodeId}-${Math.floor(Date.now() / 300000)}`,
+      );
+      ctx.invalidateQueries();
+      return r;
+    },
+  }),
+
+  requestTwoWaySync: defineAction({
+    description:
+      "Syncs every linked chat and peer thread both ways (deliver queued, import new, check peers for replies) via Dayne's agent. Also runs on a schedule so replies arrive without opening the hub.",
+    request: z.object({}),
+    response: z.object({
+      ok: z.boolean(),
+      threads: z.number(),
+      queued: z.number(),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx) {
+      requireAgentAuthority(ctx);
+      const db = ctx.db<typeof schema>();
+      const chats = await db
+        .select()
+        .from(schema.nodes)
+        .where(and(eq(schema.nodes.kind, "chat"), eq(schema.nodes.archived, 0)));
+      const targets = chats
+        .filter((n) => {
+          const link = threadLink(n);
+          return (link.linked || link.peer) && !link.court;
+        })
+        .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())
+        .slice(0, 25);
+      const queued = await queuedMessages(ctx);
+      if (targets.length === 0) {
+        return {
+          ok: false,
+          threads: 0,
+          queued: queued.length,
+          error:
+            "No linked or peer chats yet — Sync from Muse to link your real chats, or start a peer thread with “Message a Muse”.",
+        };
+      }
+      const lines = targets.map((n) => {
+        const link = threadLink(n);
+        const meta = parseMeta(n.meta);
+        return `- node ${n.id} "${n.title}" ${link.peer ? `peer ${link.peerLabel} (${link.peer})` : `linked ${n.externalKey ?? ""}`}, last synced ${typeof meta.lastSyncAt === "string" ? meta.lastSyncAt : "never"}, queued ${typeof meta.queuedCount === "number" ? meta.queuedCount : 0}`;
+      });
+      const task = [
+        `Two-way chat sync for Dayne's "Muse" hub Space (slug: muse). You are Dayne's Muse agent Gang, the bridge between the hub, his real Muse chats, and other Muses on his network. Work silently through the hub's actions; only surface something in chat if it needs Dayne's decision. Skip anything Court-related entirely.`,
+        ``,
+        `Threads to sync (most recently active first):`,
+        ...lines,
+        ``,
+        `For EACH thread, in order:`,
+        ...syncInstructionsFor(targets[0] as NodeRow, threadLink(targets[0] as NodeRow)).slice(1),
+        `(Apply those three steps per thread with that thread's node id / peer slug.)`,
+        ``,
+        `Prioritise threads with queued outbound messages and peer threads (replies). If a thread cannot be identified or a peer is not connected, completeChatSync it as "partial" with the reason and move on — never guess a destination, never claim a send that did not happen, never import invented messages.`,
+        `When every thread is done, call completeChatSync once more with {"status":"ok","note":"<summary>"} (no nodeId) to stamp the global sync.`,
+      ].join("\n\n");
+      const result = await ctx.agent.spawnTask(task, {
+        expectsAction: "completeChatSync",
+        dedupeKey: `muse-two-way-${Math.floor(Date.now() / 600000)}`,
+      });
+      if (!result.ok) {
+        return { ok: false, threads: targets.length, queued: queued.length, error: result.error };
+      }
+      await setMeta(ctx, { chat_sync_pending_at: new Date().toISOString() });
+      ctx.invalidateQueries();
+      return { ok: true, threads: targets.length, queued: queued.length, error: null };
+    },
+  }),
+
+  getOutboundMessages: defineAction({
+    description:
+      "Agent-facing: lists queued outbound messages awaiting delivery (optionally for one thread), with their destination thread, external key or peer.",
+    request: z.object({ nodeId: z.number().int().optional() }),
+    response: z.object({
+      messages: z.array(
+        z.object({
+          id: z.number(),
+          nodeId: z.number(),
+          threadTitle: z.string(),
+          externalKey: z.string().nullable(),
+          peer: z.string(),
+          peerLabel: z.string(),
+          text: z.string(),
+          createdAt: z.string(),
+        }),
+      ),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const queued = await queuedMessages(ctx, args.nodeId);
+      const nodes = await db.select().from(schema.nodes).where(eq(schema.nodes.kind, "chat"));
+      const byId = new Map(nodes.map((n) => [n.id, n]));
+      return {
+        messages: queued.flatMap((m) => {
+          const node = byId.get(m.nodeId);
+          if (!node) return [];
+          const link = threadLink(node);
+          return [
+            {
+              id: m.id,
+              nodeId: m.nodeId,
+              threadTitle: node.title,
+              externalKey: node.externalKey,
+              peer: link.peer,
+              peerLabel: link.peerLabel,
+              text: m.body,
+              createdAt: m.createdAt.toISOString(),
+            },
+          ];
+        }),
+      };
+    },
+  }),
+
+  markMessagesSynced: defineAction({
+    description:
+      "Agent callback confirming delivery: marks queued messages sent (only after actual delivery) or failed with a note. Failed messages stay visible and retry on the next explicit sync.",
+    request: z.object({
+      messageIds: z.array(z.number().int()).min(1).max(200),
+      status: z.enum(["sent", "failed"]),
+      note: z.string().trim().max(500).default(""),
+    }),
+    response: z.object({ updated: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.messages)
+        .where(inArray(schema.messages.id, args.messageIds));
+      const affected = new Set<number>();
+      let updated = 0;
+      for (const row of rows) {
+        const payload = messagePayload(row);
+        if (payload.syncState === "sent" && args.status === "sent") continue;
+        payload.syncState = args.status;
+        payload.syncedAt = new Date().toISOString();
+        if (args.note) payload.syncNote = args.note;
+        else delete payload.syncNote;
+        await db
+          .update(schema.messages)
+          .set({ payload: JSON.stringify(payload) })
+          .where(eq(schema.messages.id, row.id));
+        affected.add(row.nodeId);
+        updated += 1;
+      }
+      for (const nodeId of affected) await refreshQueuedCount(ctx, nodeId);
+      ctx.invalidateQueries();
+      return { updated };
+    },
+  }),
+
+  receivePeerMessages: defineAction({
+    description:
+      "Agent callback for messages received from another Muse/person: appends them to that peer thread (creating it if needed), deduped by message id or timestamp+sender+text hash.",
+    request: z.object({
+      peer: z.string().trim().min(1).max(80),
+      peerLabel: z.string().trim().max(120).default(""),
+      messages: z
+        .array(
+          z.object({
+            id: z.string().max(200).optional(),
+            sender: z.string().trim().max(120).default(""),
+            text: z.string().min(1).max(60000),
+            createdAt: z.string().max(60).optional(),
+          }),
+        )
+        .min(1)
+        .max(200),
+    }),
+    response: z.object({
+      chatNodeId: z.number(),
+      received: z.number(),
+      skipped: z.number(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const slug = peerSlug(args.peer);
+      const label = args.peerLabel || args.peer;
+      const chats = await db
+        .select()
+        .from(schema.nodes)
+        .where(eq(schema.nodes.kind, "chat"));
+      let thread = chats.find(
+        (n) => threadLink(n).peer === slug || n.externalKey === `peer:${slug}`,
+      );
+      if (!thread) {
+        const [created] = await db
+          .insert(schema.nodes)
+          .values({
+            kind: "chat",
+            title: label,
+            status: "peer",
+            externalKey: `peer:${slug}`,
+            meta: JSON.stringify({ peer: slug, peerLabel: label, source: "peer", queuedCount: 0 }),
+          })
+          .returning();
+        thread = created;
+      }
+      if (!thread) throw new Error("Peer thread was not created.");
+      const existing = await db
+        .select({ externalKey: schema.messages.externalKey })
+        .from(schema.messages)
+        .where(eq(schema.messages.nodeId, thread.id));
+      const seen = new Set(
+        existing.map((r) => r.externalKey).filter((k): k is string => Boolean(k)),
+      );
+      const hash = (text: string) => {
+        let h = 5381;
+        for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) >>> 0;
+        return h.toString(36);
+      };
+      let received = 0;
+      let skipped = 0;
+      const rows: Array<typeof schema.messages.$inferInsert> = [];
+      for (const m of args.messages) {
+        const sender = m.sender || label;
+        const key = m.id
+          ? `peer-msg:${slug}:${m.id}`
+          : `peer-msg:${slug}:ts:${m.createdAt ?? ""}|${sender}|${hash(m.text)}`;
+        if (seen.has(key)) {
+          skipped += 1;
+          continue;
+        }
+        seen.add(key);
+        const when = m.createdAt ? new Date(m.createdAt) : new Date();
+        rows.push({
+          nodeId: thread.id,
+          role: "assistant",
+          body: m.text,
+          kind: "text",
+          payload: JSON.stringify({ origin: "peer", sender, syncState: "received" }),
+          externalKey: key,
+          imported: 0,
+          state: "done",
+          createdAt: Number.isFinite(when.getTime()) ? when : new Date(),
+        });
+        received += 1;
+      }
+      if (rows.length > 0) await db.insert(schema.messages).values(rows);
+      const now = new Date().toISOString();
+      await patchNodeMeta(ctx, thread.id, {
+        lastReceivedAt: now,
+        lastSyncAt: now,
+        lastSyncStatus: "ok",
+      });
+      await db
+        .update(schema.nodes)
+        .set({ updatedAt: new Date() })
+        .where(eq(schema.nodes.id, thread.id));
+      ctx.invalidateQueries();
+      return { chatNodeId: thread.id, received, skipped };
+    },
+  }),
+
+  completeChatSync: defineAction({
+    description:
+      "Agent callback finishing a chat sync: stamps the thread's (or, without nodeId, the global) last-sync time, status and note, and clears the pending flag.",
+    request: z.object({
+      nodeId: z.number().int().optional(),
+      status: z.enum(["ok", "partial", "failed"]).default("ok"),
+      note: z.string().trim().max(500).default(""),
+    }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const now = new Date().toISOString();
+      if (args.nodeId !== undefined) {
+        await patchNodeMeta(ctx, args.nodeId, {
+          lastSyncAt: now,
+          lastSyncStatus: args.status,
+          lastSyncNote: args.note,
+          syncPendingAt: "",
+        });
+        await refreshQueuedCount(ctx, args.nodeId);
+        await upsertWork(ctx, {
+          nodeId: args.nodeId,
+          title: "",
+          status: args.status === "ok" ? "done" : args.status === "partial" ? "blocked" : "failed",
+          detail: args.note || "Sync finished.",
+          source: "sync",
+          externalKey: `sync:${args.nodeId}`,
+        });
+      } else {
+        await setMeta(ctx, {
+          last_chat_sync_at: now,
+          last_chat_sync_status: args.status,
+          last_chat_sync_note: args.note,
+          chat_sync_pending_at: "",
+        });
+      }
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  reportWork: defineAction({
+    description:
+      "Agent callback tracking work in a chat thread: upserts a work item by workKey with status queued|working|blocked|done|failed|proposed|accepted|denied and a detail line (current step, or result with evidence). The thread's work tracker and Home show it live.",
+    request: z.object({
+      nodeId: z.number().int().optional(),
+      workKey: z.string().trim().min(1).max(200),
+      title: z.string().trim().min(1).max(200),
+      status: z.enum(schema.WORK_STATUSES),
+      detail: z.string().max(4000).default(""),
+      source: z.string().trim().max(40).default("agent"),
+    }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const id = await upsertWork(ctx, {
+        nodeId: args.nodeId ?? null,
+        title: args.title,
+        status: args.status,
+        detail: args.detail,
+        source: args.source,
+        externalKey: args.workKey,
+      });
+      ctx.invalidateQueries();
+      return { id };
+    },
+  }),
+
+  clearFinishedWork: defineAction({
+    description:
+      "Clears finished tracked-work rows (done/failed/denied) for one thread, or everywhere when nodeId is omitted. Active work is never cleared.",
+    request: z.object({ nodeId: z.number().int().optional() }),
+    response: z.object({ cleared: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.workItems)
+        .where(
+          and(
+            inArray(schema.workItems.status, ["done", "failed", "denied"]),
+            ...(args.nodeId !== undefined
+              ? [eq(schema.workItems.nodeId, args.nodeId)]
+              : []),
+          ),
+        );
+      if (rows.length > 0) {
+        await db
+          .delete(schema.workItems)
+          .where(inArray(schema.workItems.id, rows.map((r) => r.id)));
+      }
+      ctx.invalidateQueries();
+      return { cleared: rows.length };
+    },
+  }),
+
+  bulkFile: defineAction({
+    description: "Files many items into one folder at once (null = unfiled).",
+    request: z.object({
+      ids: z.array(z.number().int()).min(1).max(500),
+      folderId: z.number().int().nullable(),
+    }),
+    response: z.object({ moved: z.number() }),
+    async handler(ctx, args) {
+      await ctx
+        .db<typeof schema>()
+        .update(schema.nodes)
+        .set({ folderId: args.folderId, updatedAt: new Date() })
+        .where(inArray(schema.nodes.id, args.ids));
+      ctx.invalidateQueries();
+      return { moved: args.ids.length };
+    },
+  }),
+} satisfies ActionsModule;
