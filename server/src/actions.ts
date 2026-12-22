@@ -3465,7 +3465,10 @@ export const Actions = {
         // Only outbound user messages that are still queued/failed may be
         // acknowledged. Never let a callback rewrite imported or assistant
         // messages merely by guessing their numeric ids.
-        if (row.role !== "user" || (payload.syncState !== "queued" && payload.syncState !== "failed")) {
+        if (
+          row.role !== "user" ||
+          (payload.syncState !== "queued" && payload.syncState !== "failed")
+        ) {
           continue;
         }
         payload.syncState = args.status;
