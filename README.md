@@ -18,7 +18,7 @@ this repo.
   accept/deny work-proposal cards are response UI: the agent asks, the
   owner answers in-thread. A separate main-chat handoff control asks Gang
   to publish the exact composer instruction in the real Muse main chat,
-  with posted/blocked/failed evidence rather than optimistic dispatch state.
+  with agent-reported posted/blocked/failed evidence rather than optimistic dispatch state.
 - **Task management** — hierarchical parent/child work items with stable
   keys, lifecycle state, priority, progress, due date, tags, timestamps and
   completion evidence. Gang reports progress through reportWork; users can
@@ -76,10 +76,11 @@ There are two supported paths; they are deliberately different:
 The hub now exposes **Hand off to Gang in main chat** beside the chat
 composer. It dispatches the exact text as a tracked task and asks Gang to
 use a real main-chat posting capability if the current runtime provides one.
-Gang must call reportMainChatHandoff with verified evidence for "posted";
+Gang must call reportMainChatHandoff with evidence for "posted";
 otherwise it reports "blocked" (with the exact text as a copyable fallback)
-or "failed". A successful spawnTask call is only dispatch acknowledgement,
-never proof that the main-chat message appeared.
+or "failed". The hub records Gang's evidence but cannot independently verify
+that a message appeared in main chat. A successful spawnTask call is only
+dispatch acknowledgement, never proof that the main-chat message appeared.
 
 The Space SDK source available to this repository does not expose a
 documented arbitrary "post this exact user prompt into the main chat" action.
