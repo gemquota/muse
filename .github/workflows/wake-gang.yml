@@ -4,6 +4,7 @@ on:
   repository_dispatch:
     types: [muse_work_queued]
   push:
+    branches: [main]
     paths:
       - "gang-queue/*.json"
 
@@ -19,6 +20,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
+      - name: Check out wake-up script
+        uses: actions/checkout@v4
       - name: Wake Gang with task reference
         env:
           GANG_WAKE_URL: ${{ secrets.GANG_WAKE_URL }}
