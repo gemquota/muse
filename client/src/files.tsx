@@ -36,6 +36,17 @@ import {
 import { api, type ApiResponse } from "./api";
 import { Markdown } from "./markdown";
 import { Chip, Sheet, ghostBtn, primaryBtn, timeAgo, useHub } from "./shared";
+import { ReorderableList, ReorderableModules } from "./layout";
+
+/** Stable short group suffix for a folder path (layout groups cap at
+ *  160 chars; file paths can run longer). */
+function pathGroup(prefix: string, path: string): string {
+  let hash = 5381;
+  for (let i = 0; i < path.length; i++) {
+    hash = ((hash << 5) + hash + path.charCodeAt(i)) >>> 0;
+  }
+  return `${prefix}-${hash.toString(36)}`;
+}
 
 type FilesData = ApiResponse<typeof api, "getFiles">;
 type Entry = FilesData["entries"][number];
@@ -229,66 +240,97 @@ export function FilesSection() {
       return next;
     });
 
-  const renderTree = (parent: string, depth: number): React.ReactNode =>
-    visible(byParent.get(parent) ?? [])
-      .filter((e) => e.type === "dir")
-      .map((dir) => {
-        const hasKids = (byParent.get(dir.path) ?? []).some((e) => e.type === "dir");
-        const isOpen = expanded.has(dir.path);
-        return (
-          <div key={dir.path}>
-            <div
-              className="flex items-center gap-0.5"
-              style={{ paddingLeft: `${depth * 14}px` }}
-            >
-              <button
-                type="button"
-                aria-label={isOpen ? `Collapse folder ${dir.path}` : `Expand folder ${dir.path}`}
-                aria-expanded={isOpen}
-                className="flex h-8 w-6 shrink-0 items-center justify-center text-[var(--dim)]"
-                onClick={() => toggleExpand(dir.path)}
+  const renderTree = (parent: string, depth: number): React.ReactNode => {
+    const dirs = visible(byParent.get(parent) ?? []).filter(
+      (e) => e.type === "dir",
+    );
+    if (dirs.length === 0) return null;
+    return (
+      <ReorderableList
+        group={pathGroup("items:files-tree", parent)}
+        label={`Folders in ~/${parent}`}
+        items={dirs}
+        getId={(dir) => dir.path}
+        getLabel={(dir) => dir.name}
+        className="flex flex-col"
+        moveButtons={false}
+        renderItem={(dir) => {
+          const hasKids = (byParent.get(dir.path) ?? []).some(
+            (e) => e.type === "dir",
+          );
+          const isOpen = expanded.has(dir.path);
+          return (
+            <div>
+              <div
+                className="flex items-center gap-0.5"
+                style={{ paddingLeft: `${depth * 14}px` }}
               >
-                {hasKids && (
-                  <ChevronRight
-                    size={14}
-                    style={{ transform: isOpen ? "rotate(90deg)" : undefined }}
-                    aria-hidden
-                  />
-                )}
-              </button>
-              <button
-                type="button"
-                aria-label={`Open folder ~/${dir.path}`}
-                aria-current={cwd === dir.path ? "true" : undefined}
-                className={`flex min-w-0 flex-1 items-center gap-1.5 rounded-lg px-1.5 py-1.5 text-left text-sm ${
-                  cwd === dir.path
-                    ? "bg-[var(--raised)] font-semibold text-[var(--text)]"
-                    : "text-[var(--dim)]"
-                }`}
-                onClick={() => openDir(dir.path, true)}
-              >
-                {cwd === dir.path ? (
-                  <FolderOpen size={15} style={{ color: "var(--accent)" }} aria-hidden />
-                ) : (
-                  <Folder size={15} style={{ color: "var(--accent)" }} aria-hidden />
-                )}
-                <span className="truncate">{dir.name}</span>
-                {isHidden(dir) && (
-                  <span className="font-mono2 shrink-0 text-[9px] uppercase text-[var(--dim)]">
-                    hidden
-                  </span>
-                )}
-              </button>
+                <button
+                  type="button"
+                  data-reorder-ignore
+                  aria-label={isOpen ? `Collapse folder ${dir.path}` : `Expand folder ${dir.path}`}
+                  aria-expanded={isOpen}
+                  className="flex h-8 w-6 shrink-0 items-center justify-center text-[var(--dim)]"
+                  onClick={() => toggleExpand(dir.path)}
+                >
+                  {hasKids && (
+                    <ChevronRight
+                      size={14}
+                      style={{ transform: isOpen ? "rotate(90deg)" : undefined }}
+                      aria-hidden
+                    />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Open folder ~/${dir.path}`}
+                  aria-current={cwd === dir.path ? "true" : undefined}
+                  className={`flex min-w-0 flex-1 items-center gap-1.5 rounded-lg px-1.5 py-1.5 text-left text-sm ${
+                    cwd === dir.path
+                      ? "bg-[var(--raised)] font-semibold text-[var(--text)]"
+                      : "text-[var(--dim)]"
+                  }`}
+                  onClick={() => openDir(dir.path, true)}
+                >
+                  {cwd === dir.path ? (
+                    <FolderOpen size={15} style={{ color: "var(--accent)" }} aria-hidden />
+                  ) : (
+                    <Folder size={15} style={{ color: "var(--accent)" }} aria-hidden />
+                  )}
+                  <span className="truncate">{dir.name}</span>
+                  {isHidden(dir) && (
+                    <span className="font-mono2 shrink-0 text-[9px] uppercase text-[var(--dim)]">
+                      hidden
+                    </span>
+                  )}
+                </button>
+              </div>
+              {isOpen && renderTree(dir.path, depth + 1)}
             </div>
-            {isOpen && renderTree(dir.path, depth + 1)}
-          </div>
-        );
-      });
+          );
+        }}
+      />
+    );
+  };
 
   const previewEntry = previewPath ? byPath.get(previewPath) : undefined;
 
   return (
-    <div className="relative flex items-stretch gap-0">
+    <div className="relative">
+      <ReorderableModules
+        group="modules:files-panes"
+        label="Files panes"
+        toggle={false}
+        className="flex items-stretch gap-0"
+        moduleClassName={(id) =>
+          id === "main" ? "min-w-0 flex-1" : "shrink-0"
+        }
+        modules={[
+          {
+            id: "drawer",
+            label: "Folder drawer",
+            node: (
+              <>
       {/* Mobile backdrop for the overlay drawer */}
       {drawerOpen && (
         <button
@@ -309,6 +351,20 @@ export function FilesSection() {
             : "hidden"
         }
       >
+        <ReorderableModules
+          group="modules:files-drawer"
+          label="Folder drawer"
+          toggle={false}
+          rootClassName="flex min-h-0 flex-1 flex-col"
+          className="flex min-h-0 flex-1 flex-col"
+          moduleClassName={(id) =>
+            id === "nav" ? "flex min-h-0 flex-1 flex-col" : "shrink-0"
+          }
+          modules={[
+            {
+              id: "header",
+              label: "Folders header",
+              node: (
         <div className="flex items-center justify-between gap-2 px-3 pb-1 pt-safe lg:pt-3">
           <h2 className="font-display text-sm font-bold text-[var(--text)]">Folders</h2>
           <button
@@ -320,7 +376,23 @@ export function FilesSection() {
             <PanelLeftClose size={16} />
           </button>
         </div>
-        <nav aria-label="File folders" className="min-h-0 flex-1 overflow-y-auto px-2 pb-24 lg:pb-6">
+              ),
+            },
+            {
+              id: "nav",
+              label: "File folders",
+              node: (
+        <nav aria-label="File folders" data-reorder-scroll className="min-h-0 flex-1 overflow-y-auto px-2 pb-24 lg:pb-6">
+          <ReorderableList
+            group="items:files-drawer-nav"
+            label="Folder drawer items"
+            items={["home", "tree", "hidden"]}
+            getId={(id) => id}
+            getLabel={(id) => id}
+            className="flex flex-col"
+            moveButtons={false}
+            renderItem={(id) =>
+              id === "home" ? (
           <button
             type="button"
             aria-label="Open files home (both roots)"
@@ -335,7 +407,9 @@ export function FilesSection() {
             <FolderOpen size={15} style={{ color: "var(--accent)" }} aria-hidden />
             ~ (workspace + memory)
           </button>
-          {renderTree("", 0)}
+              ) : id === "tree" ? (
+                <>{renderTree("", 0)}</>
+              ) : (
           <label className="mt-4 flex cursor-pointer items-center gap-2 px-2 text-xs text-[var(--dim)]">
             <input
               type="checkbox"
@@ -349,13 +423,48 @@ export function FilesSection() {
             />
             Show hidden ({hiddenCount} in snapshot)
           </label>
+              )
+            }
+          />
         </nav>
+              ),
+            },
+          ]}
+        />
       </aside>
 
-      {/* Main pane: full remaining width, full screen when drawer hidden */}
-      <section aria-label="Files" className="min-w-0 flex-1 lg:pl-4">
-        <div className="flex flex-wrap items-center gap-2">
-          {!drawerOpen && (
+              </>
+            ),
+          },
+          {
+            id: "main",
+            label: "Files",
+            node: (
+      <section aria-label="Files" className="min-w-0 lg:pl-4">
+        <ReorderableModules
+          group="modules:files-main"
+          label="Files"
+          className="flex flex-col gap-2"
+          modules={[
+            {
+              id: "toolbar",
+              label: "Files toolbar",
+              node: (
+                <ReorderableList
+                  group="items:files-toolbar"
+                  label="Files toolbar controls"
+                  items={[
+                    ...(!drawerOpen ? ["drawer"] : []),
+                    "breadcrumb",
+                    "view",
+                    "refresh",
+                  ]}
+                  getId={(id) => id}
+                  getLabel={(id) => id}
+                  className="flex flex-wrap items-center gap-2"
+                  moveButtons={false}
+                  renderItem={(id) =>
+                    id === "drawer" ? (
             <button
               type="button"
               aria-label="Show folder drawer"
@@ -364,7 +473,7 @@ export function FilesSection() {
             >
               <PanelLeftOpen size={16} />
             </button>
-          )}
+                    ) : id === "breadcrumb" ? (
           <nav aria-label="Current folder path" className="flex min-w-0 flex-wrap items-center gap-0.5 text-sm">
             <button
               type="button"
@@ -406,7 +515,7 @@ export function FilesSection() {
               </button>
             )}
           </nav>
-          <div className="ml-auto flex items-center gap-2">
+                    ) : id === "view" ? (
             <div
               className="flex shrink-0 overflow-hidden rounded-full border border-[var(--border)]"
               role="group"
@@ -431,6 +540,7 @@ export function FilesSection() {
                 <LayoutGrid size={15} />
               </button>
             </div>
+                    ) : (
             <button
               type="button"
               aria-label="Refresh files snapshot (re-run agent scan)"
@@ -443,10 +553,16 @@ export function FilesSection() {
                 {data?.refreshPendingAt ? "Scanning…" : "Refresh"}
               </span>
             </button>
-          </div>
-        </div>
-
-        <div className="relative mt-2">
+                    )
+                  }
+                />
+              ),
+            },
+            {
+              id: "search",
+              label: "Search files",
+              node: (
+        <div className="relative">
           <Search
             size={16}
             className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--dim)]"
@@ -469,9 +585,13 @@ export function FilesSection() {
             </button>
           )}
         </div>
-
-        {data && (
-          <p className="font-mono2 mt-2 text-[11px] leading-relaxed text-[var(--dim)]">
+              ),
+            },
+            data && {
+              id: "provenance",
+              label: "Snapshot provenance",
+              node: (
+          <p className="font-mono2 text-[11px] leading-relaxed text-[var(--dim)]">
             Snapshot as of {formatDate(data.asOf)}
             {data.asOf ? ` (${timeAgo(data.asOf)})` : ""} · {entries.length.toLocaleString()}{" "}
             entries to depth {maxDepth} of {data.totals.files.toLocaleString()} files /{" "}
@@ -479,20 +599,31 @@ export function FilesSection() {
             secrets excluded · read-only
             {data.source ? ` · ${data.source}` : ""}
           </p>
-        )}
-        {data?.refreshPendingAt && (
-          <p className="mt-1 text-xs" style={{ color: "var(--accent)" }}>
+              ),
+            },
+            data?.refreshPendingAt && {
+              id: "scan-status",
+              label: "Scan status",
+              node: (
+          <p className="text-xs" style={{ color: "var(--accent)" }}>
             Scan running since {formatDate(data.refreshPendingAt)} — showing the last good
             snapshot until the new one lands whole.
           </p>
-        )}
-        {data?.lastError && (
-          <p role="alert" className="mt-1 text-xs" style={{ color: "var(--danger)" }}>
+              ),
+            },
+            data?.lastError && {
+              id: "error",
+              label: "Files error",
+              node: (
+          <p role="alert" className="text-xs" style={{ color: "var(--danger)" }}>
             {data.lastError}
           </p>
-        )}
-
-        {filesQuery.isPending ? (
+              ),
+            },
+            {
+              id: "content",
+              label: "File list",
+              node: filesQuery.isPending ? (
           <p className="py-16 text-center text-sm text-[var(--dim)]">Loading file snapshot…</p>
         ) : filesQuery.isError && !data ? (
           <div className="py-16 text-center">
@@ -545,9 +676,17 @@ export function FilesSection() {
                 : ""}
             </p>
             {view === "list" ? (
-              <ul className="mt-1 divide-y divide-[var(--border)] rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]">
-                {shownList.map((entry) => (
-                  <li key={entry.path}>
+              <div className="mt-1 overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]">
+                <ReorderableList
+                  group={pathGroup("items:files", searching ? "search" : cwd)}
+                  label="Files"
+                  items={shownList}
+                  allItems={currentList}
+                  getId={(entry) => entry.path}
+                  getLabel={(entry) => entry.name}
+                  className="flex flex-col divide-y divide-[var(--border)]"
+                  moveButtons={false}
+                  renderItem={(entry) => (
                     <button
                       type="button"
                       aria-label={
@@ -595,13 +734,21 @@ export function FilesSection() {
                         <ChevronRight size={15} className="shrink-0 text-[var(--dim)]" aria-hidden />
                       )}
                     </button>
-                  </li>
-                ))}
-              </ul>
+                  )}
+                />
+              </div>
             ) : (
-              <ul className="mt-2 grid grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-6 xl:grid-cols-8">
-                {shownList.map((entry) => (
-                  <li key={entry.path}>
+              <div className="mt-2">
+                <ReorderableList
+                  group={pathGroup("items:files", searching ? "search" : cwd)}
+                  label="Files"
+                  items={shownList}
+                  allItems={currentList}
+                  getId={(entry) => entry.path}
+                  getLabel={(entry) => entry.name}
+                  className="grid grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-6 xl:grid-cols-8"
+                  moveButtons={false}
+                  renderItem={(entry) => (
                     <button
                       type="button"
                       aria-label={
@@ -629,20 +776,33 @@ export function FilesSection() {
                         </span>
                       )}
                     </button>
-                  </li>
-                ))}
-              </ul>
+                  )}
+                />
+              </div>
             )}
           </>
-        )}
-
-        <p className="mt-4 text-xs leading-relaxed text-[var(--dim)]">
+        ),
+            },
+            {
+              id: "footer",
+              label: "Files note",
+              node: (
+        <p className="text-xs leading-relaxed text-[var(--dim)]">
           Read-only snapshot — no edits or deletes here. This space is shared, so collaborators
           with access can see this tree; secrets (.env, credentials, .ssh, tokens, *.pem/*.key)
           are excluded from every scan and re-filtered on ingest. File contents load only when
-          you explicitly preview a file.
+          you explicitly preview a file. Long-press any module, folder or
+          file here and drag to reorganise it.
         </p>
+              ),
+            },
+          ]}
+        />
       </section>
+            ),
+          },
+        ]}
+      />
 
       {previewEntry && (
         <FilePreviewSheet entry={previewEntry} onClose={() => setPreviewPath(null)} />
@@ -686,13 +846,36 @@ function FilePreviewSheet({ entry, onClose }: { entry: Entry; onClose: () => voi
 
   return (
     <Sheet title={entry.name} onClose={onClose}>
-      <div className="flex flex-col gap-3">
-        <div className="flex flex-wrap gap-1.5">
-          <Chip>{entry.type}</Chip>
-          <Chip>{formatSize(entry.size)}</Chip>
-          <Chip>modified {formatDate(entry.mtime)}</Chip>
-          {isHidden(entry) && <Chip>hidden</Chip>}
-        </div>
+      <ReorderableModules
+        group="modules:file-preview"
+        label="File preview"
+        className="flex flex-col gap-3"
+        modules={[
+          {
+            id: "chips",
+            label: "File facts",
+            node: (
+              <ReorderableList
+                group="items:file-preview-chips"
+                label="File facts"
+                items={[
+                  entry.type,
+                  formatSize(entry.size),
+                  `modified ${formatDate(entry.mtime)}`,
+                  ...(isHidden(entry) ? ["hidden"] : []),
+                ]}
+                getId={(chip) => chip}
+                getLabel={(chip) => chip}
+                className="flex flex-wrap gap-1.5"
+                moveButtons={false}
+                renderItem={(chip) => <Chip>{chip}</Chip>}
+              />
+            ),
+          },
+          {
+            id: "path",
+            label: "Path",
+            node: (
         <div className="flex items-center gap-2">
           <code className="font-mono2 min-w-0 flex-1 truncate text-xs text-[var(--dim)]">
             ~/{entry.path}
@@ -708,8 +891,12 @@ function FilePreviewSheet({ entry, onClose }: { entry: Entry; onClose: () => voi
             </span>
           </button>
         </div>
-
-        {preview?.state === "done" ? (
+            ),
+          },
+          {
+            id: "content",
+            label: "Preview content",
+            node: preview?.state === "done" ? (
           <>
             <p className="font-mono2 text-[11px] text-[var(--dim)]">
               Preview fetched {formatDate(preview.fetchedAt)}
@@ -761,8 +948,10 @@ function FilePreviewSheet({ entry, onClose }: { entry: Entry; onClose: () => voi
               Load preview
             </button>
           </>
-        )}
-      </div>
+        ),
+          },
+        ]}
+      />
     </Sheet>
   );
 }

@@ -17,7 +17,6 @@ import {
   type ActionsModule,
   type Ctx,
 } from "@hatch/space-sdk";
-import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, inArray, like } from "drizzle-orm";
 import { contracts } from "@space/privileged";
 import * as schema from "./schema";
@@ -32,6 +31,85 @@ import {
 
 const kindSchema = z.enum(schema.NODE_KINDS);
 
+// Main-drawer section order (long-press reorganise). Two semantic groups:
+// the Muse app drawer entries, then this Space's own components. Order is
+// stored in the meta table; unknown/missing entries fall back to these
+// defaults so a new section can never vanish from the drawer.
+const DRAWER_MUSE_SECTIONS = [
+  "main-chat",
+  "feed",
+  "ideas",
+  "goals",
+  "network",
+  "spaces",
+  "channels",
+  "side-chats",
+  "settings",
+] as const;
+const DRAWER_SPACE_SECTIONS = [
+  "home",
+  "work",
+  "chat",
+  "connectors",
+  "library",
+  "files",
+  "organise",
+] as const;
+const drawerSectionSchema = z.enum([
+  ...DRAWER_MUSE_SECTIONS,
+  ...DRAWER_SPACE_SECTIONS,
+]);
+
+function drawerOrderFromMeta(meta: Map<string, string>): {
+  muse: string[];
+  space: string[];
+} {
+  const parse = (key: string, defaults: readonly string[]): string[] => {
+    try {
+      const raw = JSON.parse(meta.get(key) ?? "[]") as unknown;
+      const stored = Array.isArray(raw)
+        ? raw.filter(
+            (s): s is string =>
+              typeof s === "string" && defaults.includes(s),
+          )
+        : [];
+      const unique = [...new Set(stored)];
+      return [...unique, ...defaults.filter((s) => !unique.includes(s))];
+    } catch {
+      return [...defaults];
+    }
+  };
+  return {
+    muse: parse("drawer_muse_order", DRAWER_MUSE_SECTIONS),
+    space: parse("drawer_space_order", DRAWER_SPACE_SECTIONS),
+  };
+}
+
+// Universal long-press layout: every page module and every list/grid
+// collection that has no natural order column stores its manual order
+// in the meta table under `layout_order:<group>` as a JSON id array.
+// Groups are client-defined (`modules:home`, `items:work`, …); ids are
+// stable strings (module ids, work ids, file paths). Unknown ids are
+// ignored client-side and new ids fall back to their base position, so
+// a stored order can never hide a component.
+const LAYOUT_ORDER_PREFIX = "layout_order:";
+
+function layoutOrdersFromMeta(meta: Map<string, string>): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const [key, value] of meta) {
+    if (!key.startsWith(LAYOUT_ORDER_PREFIX)) continue;
+    try {
+      const raw = JSON.parse(value) as unknown;
+      if (!Array.isArray(raw)) continue;
+      const ids = raw.filter((s): s is string => typeof s === "string" && s.length > 0);
+      out[key.slice(LAYOUT_ORDER_PREFIX.length)] = [...new Set(ids)];
+    } catch {
+      // A corrupt order row falls back to base order, never breaks load.
+    }
+  }
+  return out;
+}
+
 // Authority for invoking Dayne's full-privilege agent (spawnTask paths and
 // queueing outbound sync messages): the verified owner (including his
 // Muse acting from chat or a schedule), or Gem Quota — Dayne explicitly
@@ -40,8 +118,13 @@ const kindSchema = z.enum(schema.NODE_KINDS);
 // name. Any other collaborator keeps ordinary read/edit access but cannot
 // invoke the owner's agent. Agent callbacks (appendAgentReply, saveSync,
 // importHistory, markMessagesSynced, receivePeerMessages,
-// completeChatSync, completeChatLink, reportWork, reportLaunch, postCard) run with no
-// viewer by design and only write validated results.
+// completeChatSync, completeChatLink, reportWork, reportLaunch, postCard,
+// reportMainChatHandoff) run with no
+// viewer by design and only write validated results. linkChatDirect is
+// the exception: it links with no nonce, so it is strictly owner/Gem
+// gated — Dayne in the UI, or his Muse acting for him from the main
+// chat (verified owner viewer, delegate "agent"), calling it with a
+// real chat id already verified. No spawned task needed at all.
 const GEM_QUOTA_MUSE_ID =
   "muse18ukkqhvtvy9xz4nw7a7u93u6j5rp0g5exyqmzzljgyrnxkx8zq3ssf6uns";
 
@@ -732,6 +815,156 @@ function clientMetaPatch(raw: string): Record<string, unknown> {
   return patch;
 }
 
+/**
+ * Attach a hub thread to a real Muse chat id. Shared by completeChatLink
+ * (spawned-task callback, nonce-checked) and linkChatDirect (owner-gated,
+ * called by the main-chat agent who already knows the real chat id — no
+ * spawn, no nonce). If that real chat already has a hub thread, this
+ * local thread merges into it instead of leaving two nodes on one key.
+ * Callers validate authority/nonce, peer and already-linked state first;
+ * this still refuses a missing id and Court.
+ */
+async function applyChatLink(
+  ctx: Ctx,
+  thread: NodeRow,
+  args: { externalKey: string; linkedTitle: string; note: string },
+): Promise<{
+  ok: boolean;
+  nodeId: number;
+  mergedIntoNodeId: number | null;
+  error: string | null;
+}> {
+  const db = ctx.db<typeof schema>();
+  if (!args.externalKey) {
+    return {
+      ok: false,
+      nodeId: thread.id,
+      mergedIntoNodeId: null,
+      error: "No real chat id was reported — refusing to link without one.",
+    };
+  }
+  const canonical = canonicalExternalKey("chat", args.externalKey);
+  const linkedTitle = args.linkedTitle || thread.title;
+  if (/court/i.test(linkedTitle) || /court/i.test(canonical) || threadLink(thread).court) {
+    return {
+      ok: false,
+      nodeId: thread.id,
+      mergedIntoNodeId: null,
+      error: "Court stays in Court — that chat is not linked into this hub.",
+    };
+  }
+  const meta = parseMeta(thread.meta);
+  const chats = await db.select().from(schema.nodes).where(eq(schema.nodes.kind, "chat"));
+  const existing = chats.find(
+    (n) =>
+      n.id !== thread.id &&
+      n.externalKey &&
+      canonicalExternalKey("chat", n.externalKey) === canonical,
+  );
+  await setChatUnlinked(ctx, canonical, false);
+  const now = new Date().toISOString();
+
+  if (existing) {
+    // Merge: messages and tracked work move; exact duplicates of
+    // already-imported messages go. Nothing else is lost.
+    const targetMessages = await db
+      .select({ externalKey: schema.messages.externalKey })
+      .from(schema.messages)
+      .where(eq(schema.messages.nodeId, existing.id));
+    const targetKeys = new Set(
+      targetMessages.map((m) => m.externalKey).filter((k): k is string => Boolean(k)),
+    );
+    const localMessages = await db
+      .select()
+      .from(schema.messages)
+      .where(eq(schema.messages.nodeId, thread.id));
+    const duplicateIds = localMessages
+      .filter((m) => m.externalKey && targetKeys.has(m.externalKey))
+      .map((m) => m.id);
+    if (duplicateIds.length > 0) {
+      await db.delete(schema.messages).where(inArray(schema.messages.id, duplicateIds));
+    }
+    await db
+      .update(schema.messages)
+      .set({ nodeId: existing.id })
+      .where(eq(schema.messages.nodeId, thread.id));
+    await db
+      .update(schema.workItems)
+      .set({ nodeId: existing.id })
+      .where(eq(schema.workItems.nodeId, thread.id));
+    const targetMeta = parseMeta(existing.meta);
+    await db
+      .update(schema.nodes)
+      .set({
+        folderId: existing.folderId ?? thread.folderId,
+        pinned: existing.pinned === 1 || thread.pinned === 1 ? 1 : 0,
+        status: "synced",
+        meta: JSON.stringify({
+          ...targetMeta,
+          linkState: "linked",
+          linkedTitle,
+          linkedAt: now,
+          linkPendingAt: "",
+          linkNonce: "",
+          linkNote: args.note,
+          mergedFromTitle: thread.title,
+          lastOpenedAt: now,
+        }),
+        updatedAt: new Date(),
+      })
+      .where(eq(schema.nodes.id, existing.id));
+    await db.delete(schema.nodes).where(eq(schema.nodes.id, thread.id));
+    await db.insert(schema.messages).values({
+      nodeId: existing.id,
+      role: "system",
+      body: `Merged the local hub thread “${thread.title}” into this linked chat (“${linkedTitle}”) — its messages moved here, nothing was lost. Two-way sync runs on this thread: “Send to Muse” delivers into the real chat, replies import on sync.`,
+    });
+    await upsertWork(ctx, {
+      nodeId: existing.id,
+      title: `Link “${thread.title}”`,
+      status: "done",
+      detail: `Linked to “${linkedTitle}” — merged into its existing hub thread.`,
+      externalKey: `link:${thread.id}`,
+    });
+    await refreshQueuedCount(ctx, existing.id);
+    ctx.invalidateQueries();
+    return { ok: true, nodeId: existing.id, mergedIntoNodeId: existing.id, error: null };
+  }
+
+  await db
+    .update(schema.nodes)
+    .set({
+      externalKey: canonical,
+      status: "synced",
+      meta: JSON.stringify({
+        ...meta,
+        linkState: "linked",
+        linkedTitle,
+        linkedAt: now,
+        linkPendingAt: "",
+        linkNonce: "",
+        linkNote: args.note,
+        queuedCount: 0,
+      }),
+      updatedAt: new Date(),
+    })
+    .where(eq(schema.nodes.id, thread.id));
+  await db.insert(schema.messages).values({
+    nodeId: thread.id,
+    role: "system",
+    body: `Linked to the real Muse chat “${linkedTitle}” — two-way sync is on. “Send to Muse” mode delivers into that chat and imports the reply; Fast/Agent stay in this hub. Messages already here were not sent anywhere.`,
+  });
+  await upsertWork(ctx, {
+    nodeId: thread.id,
+    title: `Link “${thread.title}”`,
+    status: "done",
+    detail: `Linked to “${linkedTitle}” — two-way sync on.`,
+    externalKey: `link:${thread.id}`,
+  });
+  ctx.invalidateQueries();
+  return { ok: true, nodeId: thread.id, mergedIntoNodeId: null, error: null };
+}
+
 /** Strip repeated kind prefixes ("muse-chat:muse-chat:x" -> "x"). */
 function stripKindPrefix(kind: string, key: string): string {
   const prefix =
@@ -1123,6 +1356,40 @@ function previewRefusal(entry: { path: string; type: string; size: number | null
   return null;
 }
 
+// Shared inventory-sync spawn: manual (Settings button) and automatic
+// (stale-catalog check on open + daily schedule) both land here so the
+// agent brief and pending stamp never drift apart.
+async function spawnInventorySync(
+  ctx: Ctx,
+  origin: "manual" | "automatic",
+): Promise<{ ok: boolean; error: string | null }> {
+  await ensureSeeded(ctx);
+  const task = [
+    origin === "manual"
+      ? `Dayne pressed "Sync from Muse" in his "Muse" hub Space (slug: muse). Inventory his real Muse workspace and push it into the hub.`
+      : `Automatic sync from Dayne's "Muse" hub Space (slug: muse): the catalog is over a day old. Inventory his real Muse workspace and push it into the hub.`,
+    ``,
+    `Gather, from your own tools and records:`,
+    `1. spaces: every Space he has — slug, name, description (leave Court's description blank; its detail stays in Court). Set host to "Dayne" for his own Spaces; for shared/peer Spaces set host to whose side it lives on (e.g. "Gem Quota") and include spaceId when you know it: slug alone is not unique across hosts, and identity is host + space id where known.`,
+    `2. chats: his recent Muse chats/side chats, including connection chats with other Muses/people — a stable externalKey per chat (the real chat id whenever you have it; two-way message delivery depends on identifying the exact chat later, so never invent an id — fall back to a slug of the title only when no id exists), title. Cap at the 50 most recent. Skip Court.`,
+    `3. goals: his tracked goals — stable externalKey, title, status, and a one-line body if known.`,
+    `4. connectors: each connector you can verify — key (lowercase, hyphenated, e.g. "google-calendar"), status "connected" or "not-connected". Only include ones you actually checked.`,
+    `5. library: saved library items you can enumerate — stable externalKey, title, url if any. Cap at 50.`,
+    ``,
+    `Then call the saveSync action of the muse space ONCE with arguments shaped exactly like:`,
+    `{"spaces":[{"slug":"...","name":"...","description":"...","host":"...","spaceId":"..."}],"chats":[{"externalKey":"...","title":"..."}],"goals":[{"externalKey":"...","title":"...","status":"active","body":"..."}],"connectors":[{"key":"gmail","status":"connected"}],"library":[{"externalKey":"...","title":"...","url":"..."}]}`,
+    `Omit any section you could not verify rather than guessing. The hub upserts by slug/externalKey and preserves Dayne's folders, pins and archives, so a full list is safe.`,
+  ].join("\n");
+  const result = await ctx.agent.spawnTask(task, {
+    expectsAction: "saveSync",
+    dedupeKey: `muse-sync-${new Date().toISOString().slice(0, 13)}`,
+  });
+  if (!result.ok) return { ok: false, error: result.error };
+  await setMeta(ctx, { sync_pending_at: new Date().toISOString() });
+  ctx.invalidateQueries();
+  return { ok: true, error: null };
+}
+
 export const Actions = {
   getState: defineAction({
     description:
@@ -1134,6 +1401,19 @@ export const Actions = {
       feedItems: z.array(feedItemOut),
       milestones: z.array(milestoneOut),
       workItems: z.array(workOut),
+      drawerOrder: z.object({
+        muse: z.array(z.string()),
+        space: z.array(z.string()),
+      }),
+      layoutOrders: z.record(z.string(), z.array(z.string())),
+      drawerItems: z.array(
+        z.object({
+          id: z.number(),
+          kind: z.enum(schema.DRAWER_ITEM_KINDS),
+          text: z.string(),
+          sort: z.number(),
+        }),
+      ),
       sync: z.object({
         catalogAsOf: z.string(),
         lastSyncAt: z.string().nullable(),
@@ -1154,7 +1434,7 @@ export const Actions = {
       await ensureSpaceIdentity(ctx);
       await ensureFilesSeeded(ctx);
       const db = ctx.db<typeof schema>();
-      const [folderRows, nodeRows, feedRows, milestoneRows, workRows, meta] = await Promise.all([
+      const [folderRows, nodeRows, feedRows, milestoneRows, workRows, drawerItemRows, meta] = await Promise.all([
         db.select().from(schema.folders).orderBy(asc(schema.folders.sort), asc(schema.folders.name)),
         db.select().from(schema.nodes).orderBy(desc(schema.nodes.pinned), desc(schema.nodes.updatedAt)),
         db
@@ -1168,6 +1448,10 @@ export const Actions = {
           .from(schema.workItems)
           .orderBy(desc(schema.workItems.updatedAt), desc(schema.workItems.id))
           .limit(80),
+        db
+          .select()
+          .from(schema.drawerItems)
+          .orderBy(asc(schema.drawerItems.sort), asc(schema.drawerItems.id)),
         getMeta(ctx),
       ]);
       return {
@@ -1216,6 +1500,14 @@ export const Actions = {
           done: m.done === 1,
         })),
         workItems: workRows.map(toWork),
+        drawerOrder: drawerOrderFromMeta(meta),
+        layoutOrders: layoutOrdersFromMeta(meta),
+        drawerItems: drawerItemRows.map((r) => ({
+          id: r.id,
+          kind: r.kind,
+          text: r.text,
+          sort: r.sort,
+        })),
         sync: {
           catalogAsOf: meta.get("catalog_as_of") ?? CATALOG_AS_OF,
           lastSyncAt: meta.get("last_sync_at") ?? null,
@@ -1255,9 +1547,14 @@ export const Actions = {
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
+      // New folders append after their siblings in drawer order.
+      const siblings = (await db.select().from(schema.folders)).filter(
+        (f) => f.parentId === args.parentId,
+      );
+      const sort = siblings.reduce((max, f) => Math.max(max, f.sort), 0) + 10;
       const [row] = await db
         .insert(schema.folders)
-        .values({ name: args.name, parentId: args.parentId, color: args.color })
+        .values({ name: args.name, parentId: args.parentId, color: args.color, sort })
         .returning({ id: schema.folders.id });
       if (!row) throw new Error("Folder was not created.");
       ctx.invalidateQueries();
@@ -1286,12 +1583,28 @@ export const Actions = {
           cur = parentOf.get(cur) ?? null;
         }
       }
+      // Moving to a new parent appends after the new siblings, so the
+      // folder doesn't land at a stale drawer position.
+      let sortPatch: { sort: number } | Record<string, never> = {};
+      if (args.parentId !== undefined) {
+        const all = await db.select().from(schema.folders);
+        const current = all.find((f) => f.id === args.id);
+        if (current && current.parentId !== args.parentId) {
+          const siblings = all.filter(
+            (f) => f.parentId === args.parentId && f.id !== args.id,
+          );
+          sortPatch = {
+            sort: siblings.reduce((max, f) => Math.max(max, f.sort), 0) + 10,
+          };
+        }
+      }
       await db
         .update(schema.folders)
         .set({
           ...(args.name !== undefined ? { name: args.name } : {}),
           ...(args.color !== undefined ? { color: args.color } : {}),
           ...(args.parentId !== undefined ? { parentId: args.parentId } : {}),
+          ...sortPatch,
           updatedAt: new Date(),
         })
         .where(eq(schema.folders.id, args.id));
@@ -2048,29 +2361,43 @@ export const Actions = {
     response: z.object({ ok: z.boolean(), error: z.string().nullable() }),
     async handler(ctx) {
       requireAgentAuthority(ctx);
+      return spawnInventorySync(ctx, "manual");
+    },
+  }),
+
+  autoSyncIfStale: defineAction({
+    description:
+      "Automatic catalog sync: starts the same agent inventory as Sync from Muse only when the catalog is over a day old, no sync is already pending, and no automatic attempt ran in the last day. Called on hub open and by the daily schedule; the Settings button remains the manual path.",
+    request: z.object({}),
+    response: z.object({
+      started: z.boolean(),
+      reason: z.string(),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx) {
+      // Automatic path runs on every open, including collaborators who
+      // can't invoke Dayne's agent: no-op quietly instead of erroring.
+      // The manual Settings button (requestSync) still refuses loudly.
+      if (!hasAgentAuthority(ctx))
+        return { started: false, reason: "no-authority", error: null };
       await ensureSeeded(ctx);
-      const task = [
-        `Dayne pressed "Sync from Muse" in his "Muse" hub Space (slug: muse). Inventory his real Muse workspace and push it into the hub.`,
-        ``,
-        `Gather, from your own tools and records:`,
-        `1. spaces: every Space he has — slug, name, description (leave Court's description blank; its detail stays in Court). Set host to "Dayne" for his own Spaces; for shared/peer Spaces set host to whose side it lives on (e.g. "Gem Quota") and include spaceId when you know it: slug alone is not unique across hosts, and identity is host + space id where known.`,
-        `2. chats: his recent Muse chats/side chats, including connection chats with other Muses/people — a stable externalKey per chat (the real chat id whenever you have it; two-way message delivery depends on identifying the exact chat later, so never invent an id — fall back to a slug of the title only when no id exists), title. Cap at the 50 most recent. Skip Court.`,
-        `3. goals: his tracked goals — stable externalKey, title, status, and a one-line body if known.`,
-        `4. connectors: each connector you can verify — key (lowercase, hyphenated, e.g. "google-calendar"), status "connected" or "not-connected". Only include ones you actually checked.`,
-        `5. library: saved library items you can enumerate — stable externalKey, title, url if any. Cap at 50.`,
-        ``,
-        `Then call the saveSync action of the muse space ONCE with arguments shaped exactly like:`,
-        `{"spaces":[{"slug":"...","name":"...","description":"...","host":"...","spaceId":"..."}],"chats":[{"externalKey":"...","title":"..."}],"goals":[{"externalKey":"...","title":"...","status":"active","body":"..."}],"connectors":[{"key":"gmail","status":"connected"}],"library":[{"externalKey":"...","title":"...","url":"..."}]}`,
-        `Omit any section you could not verify rather than guessing. The hub upserts by slug/externalKey and preserves Dayne's folders, pins and archives, so a full list is safe.`,
-      ].join("\n");
-      const result = await ctx.agent.spawnTask(task, {
-        expectsAction: "saveSync",
-        dedupeKey: `muse-sync-${new Date().toISOString().slice(0, 13)}`,
-      });
-      if (!result.ok) return { ok: false, error: result.error };
-      await setMeta(ctx, { sync_pending_at: new Date().toISOString() });
-      ctx.invalidateQueries();
-      return { ok: true, error: null };
+      const meta = await getMeta(ctx);
+      const now = Date.now();
+      const ageMs = (key: string) => {
+        const v = meta.get(key);
+        const t = v ? Date.parse(v) : NaN;
+        return Number.isFinite(t) ? now - t : Infinity;
+      };
+      const DAY = 24 * 60 * 60 * 1000;
+      if (ageMs("last_sync_at") < DAY)
+        return { started: false, reason: "fresh", error: null };
+      if (ageMs("sync_pending_at") < 6 * 60 * 60 * 1000)
+        return { started: false, reason: "pending", error: null };
+      if (ageMs("auto_sync_attempt_at") < DAY)
+        return { started: false, reason: "throttled", error: null };
+      await setMeta(ctx, { auto_sync_attempt_at: new Date().toISOString() });
+      const r = await spawnInventorySync(ctx, "automatic");
+      return { started: r.ok, reason: r.ok ? "started" : "spawn-failed", error: r.error };
     },
   }),
 
@@ -2396,6 +2723,243 @@ export const Actions = {
         .update(schema.feedItems)
         .set({ tileW: args.tileW, tileH: args.tileH })
         .where(eq(schema.feedItems.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  // ---- Drawer layout (long-press reorganise in both drawers) -------------
+
+  setDrawerOrder: defineAction({
+    description:
+      "Persists the main drawer's section order for one group (muse = the Muse app entries, space = this Space's components), in array order. Long-press drag in the drawer calls this.",
+    request: z.object({
+      group: z.enum(["muse", "space"]),
+      sections: z.array(drawerSectionSchema).min(1).max(16),
+    }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const defaults =
+        args.group === "muse" ? DRAWER_MUSE_SECTIONS : DRAWER_SPACE_SECTIONS;
+      const unique = new Set(args.sections);
+      if (
+        unique.size !== args.sections.length ||
+        args.sections.length !== defaults.length ||
+        !args.sections.every((s) => (defaults as readonly string[]).includes(s))
+      ) {
+        throw new Error("Drawer order must list every section in the group exactly once.");
+      }
+      await setMeta(ctx, {
+        [args.group === "muse" ? "drawer_muse_order" : "drawer_space_order"]:
+          JSON.stringify(args.sections),
+      });
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  reorderFolders: defineAction({
+    description:
+      "Persists a manual folder order among siblings under one parent (null = top level), in array order. Long-press drag in the main drawer's folder tree calls this.",
+    request: z.object({
+      parentId: z.number().int().nullable(),
+      ids: z.array(z.number().int()).min(1).max(500),
+    }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      if (new Set(args.ids).size !== args.ids.length) {
+        throw new Error("Folder order contains duplicates.");
+      }
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.folders)
+        .where(inArray(schema.folders.id, args.ids));
+      if (rows.length !== args.ids.length) {
+        throw new Error("One of those folders no longer exists.");
+      }
+      if (rows.some((f) => f.parentId !== args.parentId)) {
+        throw new Error("Folders can only be reordered among siblings.");
+      }
+      for (const [i, id] of args.ids.entries()) {
+        await db
+          .update(schema.folders)
+          .set({ sort: (i + 1) * 10 })
+          .where(eq(schema.folders.id, id));
+      }
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  reorderDrawerChats: defineAction({
+    description:
+      "Persists a manual thread order for the threads drawer (meta drawerSort, in array order) without touching updated times, so reorganising never disturbs recency elsewhere. Long-press drag in the threads drawer calls this.",
+    request: z.object({ ids: z.array(z.number().int()).min(1).max(500) }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      if (new Set(args.ids).size !== args.ids.length) {
+        throw new Error("Thread order contains duplicates.");
+      }
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.nodes)
+        .where(inArray(schema.nodes.id, args.ids));
+      if (rows.length !== args.ids.length || rows.some((n) => n.kind !== "chat")) {
+        throw new Error("Thread order must list existing chats only.");
+      }
+      for (const [i, id] of args.ids.entries()) {
+        await patchNodeMeta(ctx, id, { drawerSort: (i + 1) * 10 });
+      }
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  setLayoutOrder: defineAction({
+    description:
+      "Persists a manual long-press order for one UI group (page modules or a list/grid collection) as stable string ids in array order. Unknown ids are ignored on load and new components fall back to their base position, so a stored order never hides anything.",
+    request: z.object({
+      group: z
+        .string()
+        .trim()
+        .min(1)
+        .max(160)
+        .regex(/^[a-z0-9][a-z0-9:._/-]*$/i, "Layout group must be a stable slug."),
+      ids: z.array(z.string().trim().min(1).max(1000)).min(1).max(1000),
+    }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      if (new Set(args.ids).size !== args.ids.length) {
+        throw new Error("Layout order contains duplicates.");
+      }
+      await setMeta(ctx, {
+        [`${LAYOUT_ORDER_PREFIX}${args.group}`]: JSON.stringify(args.ids),
+      });
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  clearLayoutOrders: defineAction({
+    description:
+      "Resets every long-press module/collection order (and the drawer section orders) back to the built-in layout. Tile, folder and thread manual sorts are data order and are left alone.",
+    request: z.object({}),
+    response: z.object({ cleared: z.number() }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db.select().from(schema.meta);
+      const keys = rows
+        .map((r) => r.key)
+        .filter(
+          (k) =>
+            k.startsWith(LAYOUT_ORDER_PREFIX) ||
+            k === "drawer_muse_order" ||
+            k === "drawer_space_order",
+        );
+      if (keys.length > 0) {
+        await db.delete(schema.meta).where(inArray(schema.meta.key, keys));
+      }
+      ctx.invalidateQueries();
+      return { cleared: keys.length };
+    },
+  }),
+
+  createDrawerItem: defineAction({
+    description:
+      "Adds a custom item to the left drawer: a text label, a line divider, or an empty spacer divider. It lands just above the Folders block and long-press-drags anywhere among the Muse and Space entries.",
+    request: z.object({
+      kind: z.enum(schema.DRAWER_ITEM_KINDS),
+      text: z.string().trim().max(80).default(""),
+    }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      if (args.kind === "text" && !args.text) {
+        throw new Error("Write the label text first.");
+      }
+      const db = ctx.db<typeof schema>();
+      const existing = await db.select().from(schema.drawerItems);
+      const sort = existing.reduce((max, r) => Math.max(max, r.sort), 0) + 10;
+      const [row] = await db
+        .insert(schema.drawerItems)
+        .values({
+          kind: args.kind,
+          text: args.kind === "text" ? args.text : "",
+          sort,
+        })
+        .returning({ id: schema.drawerItems.id });
+      if (!row) throw new Error("Drawer item was not created.");
+      // If a unified drawer order is already stored, splice the new
+      // item in above the Folders block instead of appending it after
+      // everything (where a manual order would otherwise put it).
+      const meta = await getMeta(ctx);
+      const key = `${LAYOUT_ORDER_PREFIX}items:drawer`;
+      const raw = meta.get(key);
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw) as unknown;
+          if (Array.isArray(parsed)) {
+            const ids = parsed.filter(
+              (x): x is string => typeof x === "string",
+            );
+            const at = ids.indexOf("heading:folders");
+            ids.splice(at >= 0 ? at : ids.length, 0, `custom:${row.id}`);
+            await setMeta(ctx, { [key]: JSON.stringify(ids) });
+          }
+        } catch {
+          // Corrupt stored order: base order applies, item still shows.
+        }
+      }
+      ctx.invalidateQueries();
+      return { id: row.id };
+    },
+  }),
+
+  updateDrawerItem: defineAction({
+    description:
+      "Edits a custom left-drawer item: change a text label's wording, or switch it between text, line divider and empty spacer.",
+    request: z.object({
+      id: z.number().int(),
+      kind: z.enum(schema.DRAWER_ITEM_KINDS).optional(),
+      text: z.string().trim().max(80).optional(),
+    }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [row] = await db
+        .select()
+        .from(schema.drawerItems)
+        .where(eq(schema.drawerItems.id, args.id))
+        .limit(1);
+      if (!row) throw new Error("That drawer item no longer exists.");
+      const kind = args.kind ?? row.kind;
+      const text = args.text ?? row.text;
+      if (kind === "text" && !text.trim()) {
+        throw new Error("Write the label text first.");
+      }
+      await db
+        .update(schema.drawerItems)
+        .set({
+          kind,
+          text: kind === "text" ? text.trim() : "",
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.drawerItems.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  deleteDrawerItem: defineAction({
+    description: "Removes a custom text/line/spacer item from the left drawer.",
+    request: z.object({ id: z.number().int() }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      await ctx
+        .db<typeof schema>()
+        .delete(schema.drawerItems)
+        .where(eq(schema.drawerItems.id, args.id));
       ctx.invalidateQueries();
       return { ok: true };
     },
@@ -3898,58 +4462,48 @@ export const Actions = {
         externalKey: `link:${thread.id}`,
       });
 
-      let task: string;
-      if (args.mode === "new") {
-        const recent = await db
-          .select()
-          .from(schema.messages)
-          .where(eq(schema.messages.nodeId, thread.id))
-          .orderBy(desc(schema.messages.createdAt), desc(schema.messages.id))
-          .limit(20);
-        const transcript = recent
-          .reverse()
-          .filter((m) => m.state === "done" && m.kind === "text" && m.role !== "system" && m.body)
-          .map((m) => `${m.role === "user" ? "Dayne" : "Muse"}: ${m.body.slice(0, 800)}`)
-          .join("\n\n")
-          .slice(-6000);
-        task = [
-          `Dayne pressed "Link chat" on a local-only thread in his "Muse" hub Space (slug: muse): "${thread.title}" (hub node ${thread.id}). He wants two-way sync, which needs a real Muse chat behind this thread. You are his Muse agent Gang; the hub cannot create chats itself, so you are the bridge. Work silently through the hub's actions — do not post a chat report unless something needs Dayne's decision.`,
-          `1. CREATE: use your chat tools to create a NEW real side chat titled "${thread.title}". Do not reuse an existing chat and do not use the main chat. Note the new chat's real id exactly as your tools report it — never invent, guess or derive an id.`,
-          transcript
-            ? `2. SEED (best effort): if your tools let you post an opening context message into the new side chat, add one clearly-labelled handoff note (as Muse, never as Dayne's words) summarising that this chat continues the hub thread "${thread.title}", with this recent hub transcript for context:\n\n${transcript}\n\nIf seeding is not possible, skip it — the link still counts, and Dayne's next "Send to Muse" message will land there.`
-            : `2. SEED: the hub thread has no messages yet, so there is nothing to seed.`,
-          `3. REPORT (always, exactly once): call the completeChatLink action of the muse space. On success: {"nodeId":${thread.id},"nonce":"${nonce}","status":"ok","externalKey":"<the real chat id from step 1>","linkedTitle":"<the new chat's actual title>","note":"<one line>"}. If creation is impossible or the id cannot be confirmed: {"nodeId":${thread.id},"nonce":"${nonce}","status":"failed","note":"<why>"} — never claim a link that did not happen.`,
-          `4. FINISH (only after a successful report): call completeChatSync with {"nodeId":<the nodeId completeChatLink returned>,"status":"ok","note":"Linked to new real side chat"}.`,
-        ].join("\n\n");
-      } else {
-        task = [
-          `Dayne pressed "Link chat" on a local-only thread in his "Muse" hub Space (slug: muse): "${thread.title}" (hub node ${thread.id}), and asked to link it to his existing real Muse chat named "${args.existingTitle}". You are his Muse agent Gang; the hub cannot reach Muse chats itself, so you are the bridge. Work silently through the hub's actions — do not post a chat report unless something needs Dayne's decision. Skip anything Court-related entirely.`,
-          `1. FIND: identify the exact real Muse chat Dayne named ("${args.existingTitle}") with your chat tools and note its real chat id exactly as reported — never invent, guess or derive an id, and never substitute a different chat or create a new one. If it cannot be found, or several chats match and you cannot tell which he means, that is a failed link (step 2), not a guess.`,
-          `2. REPORT (always, exactly once): call the completeChatLink action of the muse space. On success: {"nodeId":${thread.id},"nonce":"${nonce}","status":"ok","externalKey":"<the real chat id from step 1>","linkedTitle":"<that chat's actual title>","note":"<one line>"}. On failure: {"nodeId":${thread.id},"nonce":"${nonce}","status":"failed","note":"<why: not found / ambiguous / no access>"}. Note: if that real chat already has a thread in the hub, completeChatLink merges this local thread into it (messages move, nothing lost) and returns that thread's nodeId — use the returned nodeId below.`,
-          `3. RECEIVE (only after a successful report): read that real chat's recent history (newest ~50 messages; import dedupes) and push it via importHistory {"chatNodeId":<returned nodeId>,"messages":[{"id":"<stable message id if you have one>","role":"user|assistant","text":"...","createdAt":"<ISO>"}]}, then call completeChatSync {"nodeId":<returned nodeId>,"status":"ok","note":"Linked to existing chat; history imported"}.`,
-        ].join("\n\n");
-      }
+      // Keep this brief short and plain. The previous long version —
+      // silent-work framing, an embedded thread transcript to seed into
+      // a new chat, multi-step callback chains — failed the spawned
+      // task's safety review ("task's brief did not pass safety review,
+      // so the task did not start") on both modes, so the Link button
+      // never worked. No transcript, no seeding, one job, one callback.
+      // If a spawn still cannot start, linkChatDirect is the fallback:
+      // the main-chat agent links directly with the real chat id.
+      const task =
+        args.mode === "new"
+          ? [
+              `Dayne asked to link a thread in his Muse hub Space to a new chat. The hub thread is "${thread.title}" (node ${thread.id} in the muse Space).`,
+              `Please create a new side chat titled "${thread.title}", then report its chat id by calling the completeChatLink action of the muse Space with {"nodeId":${thread.id},"nonce":"${nonce}","status":"ok","externalKey":"<new chat id>","linkedTitle":"${thread.title}"}.`,
+              `If you cannot create the chat, call completeChatLink with {"nodeId":${thread.id},"nonce":"${nonce}","status":"failed","note":"<reason>"} instead.`,
+            ].join("\n\n")
+          : [
+              `Dayne asked to link a thread in his Muse hub Space to an existing chat. The hub thread is "${thread.title}" (node ${thread.id} in the muse Space) and the existing chat is titled "${args.existingTitle}".`,
+              `Please find the chat titled "${args.existingTitle}" in Dayne's chat list, then report its chat id by calling the completeChatLink action of the muse Space with {"nodeId":${thread.id},"nonce":"${nonce}","status":"ok","externalKey":"<that chat's id>","linkedTitle":"${args.existingTitle}"}.`,
+              `If there is no chat with that title, or more than one and it is unclear which he means, call completeChatLink with {"nodeId":${thread.id},"nonce":"${nonce}","status":"failed","note":"<reason>"} instead.`,
+            ].join("\n\n");
 
       const result = await ctx.agent.spawnTask(task, {
         expectsAction: "completeChatLink",
         dedupeKey: `muse-link-${thread.id}-${nonce}`,
       });
       if (!result.ok) {
+        const fallback = `Link couldn't start: ${result.error}. Fallback that needs no agent task: ask Gang in the main chat to link hub thread ${thread.id} directly (linkChatDirect with the real chat id), or paste the chat id in the Link panel below.`;
         await patchNodeMeta(ctx, thread.id, {
           linkState: "failed",
           linkPendingAt: "",
           linkNonce: "",
-          linkNote: `Link couldn't start: ${result.error}`,
+          linkNote: fallback,
         });
         await upsertWork(ctx, {
           nodeId: thread.id,
           title: `Link “${thread.title}”`,
           status: "failed",
-          detail: `Link couldn't start: ${result.error}`,
+          detail: fallback,
           externalKey: `link:${thread.id}`,
         });
         ctx.invalidateQueries();
-        return { ok: false, error: result.error };
+        return { ok: false, error: fallback };
       }
       ctx.invalidateQueries();
       return { ok: true, error: null };
@@ -4021,17 +4575,52 @@ export const Actions = {
         ctx.invalidateQueries();
         return { ok: true, nodeId: thread.id, mergedIntoNodeId: null, error: null };
       }
-      if (!args.externalKey) {
+      return applyChatLink(ctx, thread, {
+        externalKey: args.externalKey,
+        linkedTitle: args.linkedTitle,
+        note: args.note,
+      });
+    },
+  }),
+
+  linkChatDirect: defineAction({
+    description:
+      "Direct link with no spawned task and no nonce: the main-chat agent (or Dayne/Gem Quota, owner-gated) who already knows the real Muse chat id calls this with {nodeId, chatId, linkedTitle} to attach a local-only hub thread to that real chat so two-way sync starts. Use this when requestChatLink's spawned task cannot start, or when the real chat already exists (e.g. hub thread 102 -> the existing side chat titled 'Muse': find its id in the chat list, then call linkChatDirect {nodeId:102, chatId:<id>, linkedTitle:'Muse'}). Merges into the chat's existing hub thread if one exists; idempotent if already linked to the same chat.",
+    request: z.object({
+      nodeId: z.number().int(),
+      chatId: z.string().trim().min(1).max(200),
+      linkedTitle: z.string().trim().max(200).default(""),
+      note: z.string().trim().max(500).default(""),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      nodeId: z.number(),
+      mergedIntoNodeId: z.number().nullable(),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      // Owner-gated, no exceptions: this writes with no nonce, so a
+      // viewerless or unverified caller must never reach it. Dayne in
+      // the UI and his Muse acting for him from the main chat both
+      // carry a verified owner viewer (delegate "agent"); Gem Quota is
+      // admitted by name per Dayne's full-sharing grant.
+      requireAgentAuthority(ctx);
+      const db = ctx.db<typeof schema>();
+      const [thread] = await db
+        .select()
+        .from(schema.nodes)
+        .where(eq(schema.nodes.id, args.nodeId))
+        .limit(1);
+      if (!thread || thread.kind !== "chat") {
         return {
           ok: false,
-          nodeId: thread.id,
+          nodeId: args.nodeId,
           mergedIntoNodeId: null,
-          error: "No real chat id was reported — refusing to link without one.",
+          error: "That chat no longer exists — nothing was linked.",
         };
       }
-      const canonical = canonicalExternalKey("chat", args.externalKey);
-      const linkedTitle = args.linkedTitle || thread.title;
-      if (/court/i.test(linkedTitle) || /court/i.test(canonical) || threadLink(thread).court) {
+      const link = threadLink(thread);
+      if (link.court) {
         return {
           ok: false,
           nodeId: thread.id,
@@ -4039,129 +4628,36 @@ export const Actions = {
           error: "Court stays in Court — that chat is not linked into this hub.",
         };
       }
-      const chats = await db
-        .select()
-        .from(schema.nodes)
-        .where(eq(schema.nodes.kind, "chat"));
-      const existing = chats.find(
-        (n) =>
-          n.id !== thread.id &&
-          n.externalKey &&
-          canonicalExternalKey("chat", n.externalKey) === canonical,
-      );
-      await setChatUnlinked(ctx, canonical, false);
-      const now = new Date().toISOString();
-
-      if (existing) {
-        // That real chat already has a hub thread: merge this local
-        // thread into it rather than leaving two nodes on one key
-        // (which sync/dedupe would fight over). Messages and tracked
-        // work move; exact duplicates of already-imported messages go.
-        const targetMessages = await db
-          .select({ externalKey: schema.messages.externalKey })
-          .from(schema.messages)
-          .where(eq(schema.messages.nodeId, existing.id));
-        const targetKeys = new Set(
-          targetMessages
-            .map((m) => m.externalKey)
-            .filter((k): k is string => Boolean(k)),
-        );
-        const localMessages = await db
-          .select()
-          .from(schema.messages)
-          .where(eq(schema.messages.nodeId, thread.id));
-        const duplicateIds = localMessages
-          .filter((m) => m.externalKey && targetKeys.has(m.externalKey))
-          .map((m) => m.id);
-        if (duplicateIds.length > 0) {
-          await db
-            .delete(schema.messages)
-            .where(inArray(schema.messages.id, duplicateIds));
-        }
-        await db
-          .update(schema.messages)
-          .set({ nodeId: existing.id })
-          .where(eq(schema.messages.nodeId, thread.id));
-        await db
-          .update(schema.workItems)
-          .set({ nodeId: existing.id })
-          .where(eq(schema.workItems.nodeId, thread.id));
-        const targetMeta = parseMeta(existing.meta);
-        await db
-          .update(schema.nodes)
-          .set({
-            folderId: existing.folderId ?? thread.folderId,
-            pinned: existing.pinned === 1 || thread.pinned === 1 ? 1 : 0,
-            status: "synced",
-            meta: JSON.stringify({
-              ...targetMeta,
-              linkState: "linked",
-              linkedTitle,
-              linkedAt: now,
-              linkPendingAt: "",
-              linkNonce: "",
-              linkNote: args.note,
-              mergedFromTitle: thread.title,
-              lastOpenedAt: now,
-            }),
-            updatedAt: new Date(),
-          })
-          .where(eq(schema.nodes.id, existing.id));
-        await db.delete(schema.nodes).where(eq(schema.nodes.id, thread.id));
-        await db.insert(schema.messages).values({
-          nodeId: existing.id,
-          role: "system",
-          body: `Merged the local hub thread “${thread.title}” into this linked chat (“${linkedTitle}”) — its messages moved here, nothing was lost. Two-way sync runs on this thread: “Send to Muse” delivers into the real chat, replies import on sync.`,
-        });
-        await upsertWork(ctx, {
-          nodeId: existing.id,
-          title: `Link “${thread.title}”`,
-          status: "done",
-          detail: `Linked to “${linkedTitle}” — merged into its existing hub thread.`,
-          externalKey: `link:${thread.id}`,
-        });
-        await refreshQueuedCount(ctx, existing.id);
-        ctx.invalidateQueries();
+      if (link.peer) {
         return {
-          ok: true,
-          nodeId: existing.id,
-          mergedIntoNodeId: existing.id,
-          error: null,
+          ok: false,
+          nodeId: thread.id,
+          mergedIntoNodeId: null,
+          error: `This is already a peer thread with ${link.peerLabel} — it syncs over your Muse network connection, no chat link needed.`,
         };
       }
-
-      await db
-        .update(schema.nodes)
-        .set({
-          externalKey: canonical,
-          status: "synced",
-          meta: JSON.stringify({
-            ...meta,
-            linkState: "linked",
-            linkedTitle,
-            linkedAt: now,
-            linkPendingAt: "",
-            linkNonce: "",
-            linkNote: args.note,
-            queuedCount: 0,
-          }),
-          updatedAt: new Date(),
-        })
-        .where(eq(schema.nodes.id, thread.id));
-      await db.insert(schema.messages).values({
-        nodeId: thread.id,
-        role: "system",
-        body: `Linked to the real Muse chat “${linkedTitle}” — two-way sync is on. “Send to Muse” mode delivers into that chat and imports the reply; Fast/Agent stay in this hub. Messages already here were not sent anywhere.`,
+      const canonical = canonicalExternalKey("chat", args.chatId);
+      if (link.linked) {
+        if (thread.externalKey && canonicalExternalKey("chat", thread.externalKey) === canonical) {
+          return { ok: true, nodeId: thread.id, mergedIntoNodeId: null, error: null };
+        }
+        const meta = parseMeta(thread.meta);
+        const title =
+          typeof meta.linkedTitle === "string" && meta.linkedTitle
+            ? meta.linkedTitle
+            : thread.title;
+        return {
+          ok: false,
+          nodeId: thread.id,
+          mergedIntoNodeId: null,
+          error: `Already linked to the real Muse chat “${title}” — unlink first to link a different chat.`,
+        };
+      }
+      return applyChatLink(ctx, thread, {
+        externalKey: args.chatId,
+        linkedTitle: args.linkedTitle,
+        note: args.note || "Linked directly by the main-chat agent (no spawned task).",
       });
-      await upsertWork(ctx, {
-        nodeId: thread.id,
-        title: `Link “${thread.title}”`,
-        status: "done",
-        detail: `Linked to “${linkedTitle}” — two-way sync on.`,
-        externalKey: `link:${thread.id}`,
-      });
-      ctx.invalidateQueries();
-      return { ok: true, nodeId: thread.id, mergedIntoNodeId: null, error: null };
     },
   }),
 
@@ -4311,7 +4807,7 @@ export const Actions = {
           payload: JSON.stringify({ origin: "main-chat-handoff" }),
         });
       }
-      const workKey = `main-chat-handoff:${randomUUID()}`;
+      const workKey = `main-chat-handoff:${crypto.randomUUID()}`;
       await upsertWork(ctx, {
         nodeId: args.nodeId ?? null,
         title: args.title,
@@ -4445,7 +4941,7 @@ export const Actions = {
     async handler(ctx, args) {
       requireAgentAuthority(ctx);
       const db = ctx.db<typeof schema>();
-      const taskId = args.taskId ?? `gang-${randomUUID()}`;
+      const taskId = args.taskId ?? `gang-${crypto.randomUUID()}`;
       const workKey = args.workKey ?? `wake:${taskId}`;
       const constraints = {
         ...args.constraints,
@@ -4806,6 +5302,28 @@ export const Actions = {
       }
       ctx.invalidateQueries();
       return { cleared: rows.length };
+    },
+  }),
+
+  deleteWorkItem: defineAction({
+    description:
+      "Deletes one tracked-work row by id (the expanded work card's clear action). Active work must be cancelled first — this never silently drops a running task's record.",
+    request: z.object({ id: z.number().int() }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [item] = await db
+        .select()
+        .from(schema.workItems)
+        .where(eq(schema.workItems.id, args.id))
+        .limit(1);
+      if (!item) return { ok: true };
+      if (!["done", "failed", "denied", "cancelled"].includes(item.status)) {
+        throw new Error("Cancel this work item before clearing it — active work is never deleted.");
+      }
+      await db.delete(schema.workItems).where(eq(schema.workItems.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
     },
   }),
 

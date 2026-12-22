@@ -192,6 +192,7 @@ export const workItems = sqliteTable("work_items", {
   progress: integer("progress").notNull().default(0),
   dueAt: text("due_at"),
   parentKey: text("parent_key"),
+  // JSON {"items":[...]} — matches migration 0006's default and the parser.
   tags: text("tags").notNull().default('{"items":[]}'),
   evidence: text("evidence").notNull().default(""),
   startedAt: text("started_at"),
@@ -230,6 +231,26 @@ export const filePreviews = sqliteTable("file_previews", {
   truncated: integer("truncated").notNull().default(0),
   note: text("note").notNull().default(""),
   fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Custom left-drawer items Dayne adds himself: a text label, a line
+// divider, or an empty spacer divider. They sit in the same unified
+// long-press order as the Muse entries, this Space's entries and the
+// folder tree (layout group `items:drawer`, ids `custom:<id>`).
+export const DRAWER_ITEM_KINDS = ["text", "line", "space"] as const;
+export type DrawerItemKind = (typeof DRAWER_ITEM_KINDS)[number];
+
+export const drawerItems = sqliteTable("drawer_items", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  kind: text("kind", { enum: DRAWER_ITEM_KINDS }).notNull(),
+  text: text("text").notNull().default(""),
+  sort: integer("sort").notNull().default(0),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
 });

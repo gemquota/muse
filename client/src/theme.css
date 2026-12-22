@@ -92,7 +92,9 @@
   .toast-in { animation: none; }
 }
 
-/* Tile arrange mode: long-press lift + gentle wiggle, iOS-home-screen style. */
+/* Long-press arrange/reorganise rows and tiles. No wiggle animation:
+   the grip, resize handle and arrange bar signal the mode, and targets
+   stay still to grab (a rotating handle is a moving target). */
 .tile-press {
   -webkit-touch-callout: none;
   -webkit-user-select: none;
@@ -104,18 +106,31 @@
   -webkit-user-drag: none;
   user-select: none;
 }
-@keyframes muse-wiggle {
-  0%, 100% { transform: rotate(-0.6deg); }
-  50% { transform: rotate(0.6deg); }
-}
-.tile-wiggle {
-  animation: muse-wiggle 0.28s ease-in-out infinite;
-}
 .tile-selected {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
   border-radius: var(--radius);
 }
+
+/* Main side drawer slides in over content on phone; on desktop it is a
+   persistent rail, so no animation there. The threads drawer lives on
+   the right and slides in from that side. */
+@keyframes muse-drawer-in {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(0); }
+}
+@keyframes muse-drawer-in-right {
+  from { transform: translateX(100%); }
+  to { transform: translateX(0); }
+}
+@media (max-width: 1023.98px) {
+  .drawer-in {
+    animation: muse-drawer-in 0.24s ease-out;
+  }
+  .drawer-in-right {
+    animation: muse-drawer-in-right 0.24s ease-out;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
-  .tile-wiggle { animation: none; }
+  .drawer-in, .drawer-in-right { animation: none; }
 }

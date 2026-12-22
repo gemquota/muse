@@ -203,3 +203,29 @@ the workspace model.
 App database and all rows (nodes, messages, imported chat history),
 thumbnail/icon images, `node_modules`, build output/caches, audit
 artifacts, and any secrets or personal records.
+
+## Combined update (2026-12-23)
+
+This branch combines the wake-integration contract with the live Muse
+Space source: drawer navigation (main drawer left, threads drawer right),
+long-press-drag reorganize for UI components/modules and both drawers,
+unified left-drawer ordering across Muse entries, Space entries and the
+folder tree, drawer folders, custom text/line/empty dividers, bottom-right
+drag-handle tile resize, clearable home status card, automatic sync/disk
+scan with Settings manual controls, floating speech-bubble new-chat button,
+and home/thread work items that tap-expand in place with details/actions
+including task/key/dispatch/executor/verification state.
+
+Migration numbering: `0007_authoritative_gang_tasks` is the wake contract;
+the drawer-items migration is renumbered here to
+`0008_drawer_custom_items`. The live Space applied the drawer migration as
+its local `0007` before this combination, so live migration history and
+repo numbering diverge by name/order; applying the combined source to the
+live Space must reconcile that explicitly rather than assuming a clean
+`0007`/`0008` replay.
+
+Still not deployed: approved public HTTPS ingress/host for the receiver,
+receiver supervision, real `GANG_WAKE_URL`/`GANG_WAKE_TOKEN` secrets, hook
+creation/enablement, an authorized queue producer, and one harmless live
+round trip with independently verified completion. Merging this PR does
+not deploy any of that.
