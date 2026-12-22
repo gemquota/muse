@@ -201,7 +201,7 @@ const CARD_INSTRUCTIONS = [
 ].join("\n");
 
 const WORK_INSTRUCTIONS = [
-  `TRACK YOUR WORK in this thread: call the reportWork action of the muse space as work progresses — {"nodeId":<thread node id>,"workKey":"<stable slug for this job>","title":"<short job title>","status":"working|blocked|done|failed","detail":"<current step, or result with evidence: space slug edited, what changed, links>"}. Report "working" when you start something substantial (edits, builds, sends, research), "blocked" the moment something stops you (approval needed, missing access, decision needed), and "done"/"failed" with the outcome. The thread shows a live work tracker from these reports; stale "working" with no finish reads as a hang, so always close the loop.`,
+  `TRACK YOUR WORK in this thread: call reportWork with {"nodeId":<thread node id>,"workKey":"<stable slug>","title":"<task>","status":"queued|working|blocked|done|failed|cancelled","detail":"<current step>","priority":"low|normal|high|urgent","progress":0-100,"dueAt":"<ISO date or null>","parentKey":"<parent workKey or null>","tags":["..."],"evidence":"<verified result, changed Space slug/path, links, build/test/deploy output>"}. Use a parent task plus stable child workKeys for multi-stage projects, and update the same keys rather than creating duplicates. Report progress at meaningful transitions, record blockers immediately, and finish every started item with done/failed/blocked/cancelled. Never claim done without concrete evidence; dispatch and timeout are not completion.`,
 ].join("\n");
 
 function cardSummary(kind: string, payloadRaw: string): string {
@@ -4173,7 +4173,7 @@ export const Actions = {
           payload: JSON.stringify({ origin: "main-chat-handoff" }),
         });
       }
-      const workKey = `main-chat-handoff:${Date.now()}:${args.nodeId ?? "global"}`;
+      const workKey = `main-chat-handoff:${crypto.randomUUID()}`;
       await upsertWork(ctx, {
         nodeId: args.nodeId ?? null,
         title: args.title,
