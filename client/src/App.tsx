@@ -9,6 +9,7 @@ import {
   Folder,
   GitBranch,
   History,
+  Link2,
   Menu,
   Pin,
   Play,
@@ -16,6 +17,7 @@ import {
   Settings,
   Target,
   Trash2,
+  Unlink,
   Upload,
   X,
 } from "lucide-react";
@@ -806,6 +808,7 @@ function NodeSheet({
   const [display, setDisplay] = useState(displayMode(node));
   const [size, setSize] = useState(tileSize(node));
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmUnlink, setConfirmUnlink] = useState(false);
   const [error, setError] = useState("");
   const [milestoneTitle, setMilestoneTitle] = useState("");
   const [playing, setPlaying] = useState(false);
@@ -931,6 +934,21 @@ function NodeSheet({
       ),
     onError: (e) => setError(e instanceof Error ? e.message : "History fetch failed."),
   });
+  const unlink = useMutation({
+    mutationFn: () => api.unlinkChat({ nodeId: node.id }),
+    onSuccess: (r) => {
+      setConfirmUnlink(false);
+      hub.notice(
+        r.ok
+          ? r.wasLinked
+            ? `Unlinked ${node.title} — local-only again. The real chat still exists in Muse.`
+            : `Link cancelled for ${node.title} — it stays local-only.`
+          : `Unlink failed: ${r.error ?? "unknown error"}`,
+      );
+      hub.refresh();
+    },
+    onError: (e) => setError(e instanceof Error ? e.message : "Unlink failed."),
+  });
   const upload = useMutation({
     mutationFn: async (args: { slot: "thumb" | "icon"; file: File }) => {
       const { dataBase64, mimeType } = await fileToBase64(args.file);
@@ -1055,6 +1073,72 @@ function NodeSheet({
               <History size={15} /> Fetch history
             </span>
           </button>
+          {!metaStr(node, "peer") &&
+            (node.externalKey?.startsWith("muse-chat:") ? (
+              confirmUnlink ? (
+                <>
+                  <button
+                    type="button"
+                    aria-label={`Confirm unlink ${node.title} from its real Muse chat`}
+                    className="rounded-full px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+                    style={{ background: "var(--danger)" }}
+                    disabled={unlink.isPending}
+                    onClick={() => unlink.mutate()}
+                  >
+                    {unlink.isPending ? "Unlinking…" : "Confirm unlink"}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Keep linked"
+                    className={ghostBtn}
+                    onClick={() => setConfirmUnlink(false)}
+                  >
+                    Keep linked
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  aria-label={`Unlink ${node.title} from its real Muse chat`}
+                  className={ghostBtn}
+                  onClick={() => setConfirmUnlink(true)}
+                >
+                  <span className="flex items-center gap-1.5">
+                    <Unlink size={15} /> Unlink
+                  </span>
+                </button>
+              )
+            ) : metaStr(node, "linkState") === "pending" ? (
+              <button
+                type="button"
+                aria-label={`Cancel pending link for ${node.title}`}
+                className={ghostBtn}
+                disabled={unlink.isPending}
+                onClick={() => unlink.mutate()}
+              >
+                <span className="flex items-center gap-1.5">
+                  <Unlink size={15} /> {unlink.isPending ? "Cancelling…" : "Cancel link"}
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                aria-label={`Link ${node.title} to a real Muse chat for two-way sync`}
+                className="flex items-center gap-1.5 rounded-full px-4 py-2 text-sm font-semibold text-white"
+                style={{ background: "var(--teal)" }}
+                onClick={() => {
+                  try {
+                    sessionStorage.setItem(`muse-link-open-${node.id}`, "1");
+                  } catch {
+                    // Panel still reachable via the Link button in-thread.
+                  }
+                  onClose();
+                  hub.openChat(node.id);
+                }}
+              >
+                <Link2 size={15} /> Link chat
+              </button>
+            ))}
         </>
       )}
       {node.kind === "idea" && (
@@ -1143,7 +1227,28 @@ function NodeSheet({
             {node.kind === "chat" &&
               !metaStr(node, "peer") &&
               node.externalKey?.startsWith("muse-chat:") && (
-                <Chip color="var(--teal)">linked · two-way sync</Chip>
+                <Chip color="var(--teal)">
+                  linked · {metaStr(node, "linkedTitle") || node.title} · two-way sync
+                </Chip>
+              )}
+            {node.kind === "chat" &&
+              !metaStr(node, "peer") &&
+              !node.externalKey?.startsWith("muse-chat:") && (
+                <Chip
+                  color={
+                    metaStr(node, "linkState") === "pending"
+                      ? "var(--accent)"
+                      : metaStr(node, "linkState") === "failed"
+                        ? "var(--danger)"
+                        : undefined
+                  }
+                >
+                  {metaStr(node, "linkState") === "pending"
+                    ? "linking…"
+                    : metaStr(node, "linkState") === "failed"
+                      ? "link failed · local-only"
+                      : "local-only"}
+                </Chip>
               )}
             {node.kind === "chat" && metaNum(node, "queuedCount") > 0 && (
               <Chip>{metaNum(node, "queuedCount")} queued to send</Chip>
@@ -1304,11 +1409,26 @@ function NodeSheet({
                 </p>
               ) : node.externalKey?.startsWith("muse-chat:") ? (
                 <p>
-                  Linked chat — Sync now in the thread imports new messages and
-                  delivers anything queued.
+                  Linked to the real Muse chat “
+                  {metaStr(node, "linkedTitle") || node.title}” — Sync now in
+                  the thread imports new messages and delivers anything queued;
+                  Unlink returns it to local-only.
+                </p>
+              ) : metaStr(node, "linkState") === "pending" ? (
+                <p>
+                  Linking… your agent is creating/finding the real chat; this
+                  stays local-only until it reports back.
                 </p>
               ) : (
-                <p>No real history imported yet — Fetch history pulls it in.</p>
+                <p>
+                  Local-only — no real Muse chat behind this thread yet, so
+                  there's no two-way sync. Link it (new real side chat, or an
+                  existing one) to turn on “Send to Muse”.
+                  {metaStr(node, "linkState") === "failed" &&
+                  metaStr(node, "linkNote")
+                    ? ` Last link failed: ${metaStr(node, "linkNote")}`
+                    : ""}
+                </p>
               )}
             </div>
           )}

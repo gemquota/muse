@@ -39,7 +39,7 @@ const kindSchema = z.enum(schema.NODE_KINDS);
 // name. Any other collaborator keeps ordinary read/edit access but cannot
 // invoke the owner's agent. Agent callbacks (appendAgentReply, saveSync,
 // importHistory, markMessagesSynced, receivePeerMessages,
-// completeChatSync, reportWork, reportLaunch, postCard) run with no
+// completeChatSync, completeChatLink, reportWork, reportLaunch, postCard) run with no
 // viewer by design and only write validated results.
 const GEM_QUOTA_MUSE_ID =
   "muse18ukkqhvtvy9xz4nw7a7u93u6j5rp0g5exyqmzzljgyrnxkx8zq3ssf6uns";
@@ -144,6 +144,11 @@ function toNode(
   row: NodeRow,
   urls?: { thumbUrl: string | null; iconUrl: string | null },
 ): z.infer<typeof nodeOut> {
+  // linkNonce is the pending-link callback credential: it must never
+  // reach a client, or any viewer could complete the link themselves
+  // with a chat id the owner did not choose.
+  const meta = parseMeta(row.meta);
+  delete meta.linkNonce;
   return {
     id: row.id,
     kind: row.kind,
@@ -155,7 +160,7 @@ function toNode(
     url: row.url,
     pinned: row.pinned === 1,
     archived: row.archived === 1,
-    meta: row.meta,
+    meta: JSON.stringify(meta),
     sort: row.sort,
     thumbUrl: urls?.thumbUrl ?? null,
     iconUrl: urls?.iconUrl ?? null,
@@ -436,7 +441,8 @@ async function dispatchChatSync(
   if (!link.linked && !link.peer) {
     return {
       ok: false,
-      error: "This thread isn't linked to a real Muse chat or another Muse yet.",
+      error:
+        "This thread is local-only — tap Link in the thread to attach a real Muse chat first.",
     };
   }
   const task = [
@@ -460,6 +466,45 @@ async function dispatchChatSync(
     });
   }
   return result.ok ? { ok: true, error: null } : { ok: false, error: result.error };
+}
+
+// ---- Linking a local-only thread to a real Muse chat --------------------
+//
+// A chat started in the hub is local-only (no externalKey) until Dayne
+// links it: requestChatLink spawns his agent to create a new real side
+// chat for it, or to find an existing real chat by name, and the agent
+// reports the real chat id back via completeChatLink. Only then does
+// externalKey become muse-chat:<id> and the existing two-way sync
+// (queued outbound, reply import, sync stamps) apply — the hub never
+// invents a chat id, and a link that cannot be made lands as an honest
+// failed state with the reason. Link state lives in node meta:
+// linkState ""|pending|linked|failed, linkPendingAt, linkNonce (a
+// cancelled/superseded request's late callback is refused), linkedTitle,
+// linkedAt, linkNote. Unlinking records the key in the meta table so
+// inventory sync does not silently re-add the chat as a fresh node;
+// linking again clears that record.
+
+const LINK_STALE_MS = 10 * 60 * 1000;
+
+async function unlinkedChatKeys(ctx: Ctx): Promise<Set<string>> {
+  const meta = await getMeta(ctx);
+  try {
+    const parsed = JSON.parse(meta.get("unlinked_chat_keys") ?? "[]") as unknown;
+    return new Set(
+      Array.isArray(parsed)
+        ? parsed.filter((k): k is string => typeof k === "string")
+        : [],
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+async function setChatUnlinked(ctx: Ctx, canonicalKey: string, unlinked: boolean) {
+  const keys = await unlinkedChatKeys(ctx);
+  if (unlinked) keys.add(canonicalKey);
+  else keys.delete(canonicalKey);
+  await setMeta(ctx, { unlinked_chat_keys: JSON.stringify([...keys].slice(-200)) });
 }
 
 async function getMeta(ctx: Ctx): Promise<Map<string, string>> {
@@ -486,6 +531,29 @@ function parseMeta(raw: string): Record<string, unknown> {
   } catch {
     return {};
   }
+}
+
+/**
+ * Client-supplied meta (createNode/updateNode metaJson) may never set
+ * link state: linkState/linkNonce are the pending-link credential pair,
+ * and forging them would let any editor complete a link to a chat the
+ * owner did not choose. Only requestChatLink/completeChatLink/unlinkChat
+ * write these keys.
+ */
+const LINK_META_KEYS = [
+  "linkState",
+  "linkNonce",
+  "linkPendingAt",
+  "linkMode",
+  "linkNote",
+  "linkedTitle",
+  "linkedAt",
+] as const;
+
+function clientMetaPatch(raw: string): Record<string, unknown> {
+  const patch = parseMeta(raw);
+  for (const key of LINK_META_KEYS) delete patch[key];
+  return patch;
 }
 
 /** Strip repeated kind prefixes ("muse-chat:muse-chat:x" -> "x"). */
@@ -1110,7 +1178,7 @@ export const Actions = {
           url: args.url,
           folderId: args.folderId,
           meta: JSON.stringify({
-            ...parseMeta(args.metaJson),
+            ...clientMetaPatch(args.metaJson),
             ...(args.kind === "chat"
               ? { lastOpenedAt: new Date().toISOString() }
               : {}),
@@ -1147,7 +1215,7 @@ export const Actions = {
         .limit(1);
       if (!row) throw new Error("That item no longer exists.");
       const meta = parseMeta(row.meta);
-      if (args.metaJson !== undefined) Object.assign(meta, parseMeta(args.metaJson));
+      if (args.metaJson !== undefined) Object.assign(meta, clientMetaPatch(args.metaJson));
       if (args.body !== undefined) meta.userEditedBody = true;
       // Court's description is never stored here, even if typed in.
       const body =
@@ -1268,7 +1336,7 @@ export const Actions = {
           ok: false,
           pending: false,
           error:
-            "This thread isn't linked to a real Muse chat or another Muse. Sync from Muse first, or start a peer thread with “Message a Muse”.",
+            "This thread is local-only — it isn't linked to a real Muse chat yet. Tap Link in the thread to create or attach a real chat, then Send to Muse works two-way.",
         };
       }
       const [sent] = await db
@@ -1968,7 +2036,12 @@ export const Actions = {
           }
         }
       }
+      // Chats Dayne explicitly unlinked in the hub stay out until he
+      // links them again — a routine inventory sync must not resurrect
+      // them as fresh nodes.
+      const unlinkedKeys = await unlinkedChatKeys(ctx);
       for (const c of args.chats ?? []) {
+        if (unlinkedKeys.has(canonicalExternalKey("chat", c.externalKey))) continue;
         tally(
           await upsertExternal(ctx, "chat", c.externalKey, {
             title: c.title,
@@ -2956,6 +3029,11 @@ export const Actions = {
           (r) => r.externalKey && canonicalExternalKey("chat", r.externalKey) === canonical,
         );
         if (!thread && args.title) {
+          if ((await unlinkedChatKeys(ctx)).has(canonical)) {
+            throw new Error(
+              "That chat was unlinked in the hub — link it again from its thread before importing.",
+            );
+          }
           const [created] = await db
             .insert(schema.nodes)
             .values({
@@ -3262,7 +3340,7 @@ export const Actions = {
           threads: 0,
           queued: queued.length,
           error:
-            "No linked or peer chats yet — Sync from Muse to link your real chats, or start a peer thread with “Message a Muse”.",
+            "No linked or peer chats yet — Sync from Muse to pull your real chats in, tap Link inside a local chat to attach it to a real one, or start a peer thread with “Message a Muse”.",
         };
       }
       const lines = targets.map((n) => {
@@ -3518,6 +3596,488 @@ export const Actions = {
       }
       ctx.invalidateQueries();
       return { ok: true };
+    },
+  }),
+
+  // ---- Link a local-only chat to a real Muse chat -------------------------
+  //
+  // The Link button: requestChatLink hands Dayne's agent the job (create
+  // a new real side chat, or find the existing real chat he named), the
+  // agent reports the real chat id via completeChatLink, and only then
+  // does the thread gain muse-chat:<id> and two-way sync. unlinkChat
+  // reverses it (and cancels a pending link). See helpers above.
+
+  requestChatLink: defineAction({
+    description:
+      "Link button for a local-only chat: asks Dayne's Muse agent to create a new real side chat for this thread (mode 'new') or find the existing real chat named in existingTitle (mode 'existing'), then report its real id via completeChatLink so two-way sync starts. Honest pending/failed state in the thread; no id is ever invented.",
+    request: z.object({
+      nodeId: z.number().int(),
+      mode: z.enum(["new", "existing"]),
+      existingTitle: z.string().trim().max(200).default(""),
+    }),
+    response: z.object({ ok: z.boolean(), error: z.string().nullable() }),
+    async handler(ctx, args) {
+      requireAgentAuthority(ctx);
+      const db = ctx.db<typeof schema>();
+      const [thread] = await db
+        .select()
+        .from(schema.nodes)
+        .where(eq(schema.nodes.id, args.nodeId))
+        .limit(1);
+      if (!thread || thread.kind !== "chat") throw new Error("That chat no longer exists.");
+      const link = threadLink(thread);
+      if (link.court) {
+        return {
+          ok: false,
+          error: "Court stays in Court — that chat is not linked into this hub.",
+        };
+      }
+      if (link.peer) {
+        return {
+          ok: false,
+          error: `This is already a peer thread with ${link.peerLabel} — it syncs over your Muse network connection, no chat link needed.`,
+        };
+      }
+      const meta = parseMeta(thread.meta);
+      if (link.linked) {
+        const title =
+          typeof meta.linkedTitle === "string" && meta.linkedTitle
+            ? meta.linkedTitle
+            : thread.title;
+        return { ok: false, error: `Already linked to the real Muse chat “${title}”.` };
+      }
+      if (args.mode === "existing" && !args.existingTitle) {
+        return { ok: false, error: "Name the existing real chat to link to first." };
+      }
+      if (args.mode === "existing" && /court/i.test(args.existingTitle)) {
+        return {
+          ok: false,
+          error: "Court stays in Court — that chat is not linked into this hub.",
+        };
+      }
+      const pendingAt =
+        typeof meta.linkPendingAt === "string" ? Date.parse(meta.linkPendingAt) : NaN;
+      if (
+        meta.linkState === "pending" &&
+        Number.isFinite(pendingAt) &&
+        Date.now() - pendingAt < LINK_STALE_MS
+      ) {
+        return {
+          ok: false,
+          error: "A link is already in progress for this thread — give your agent a moment, or cancel it first.",
+        };
+      }
+
+      const nonce = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      // Mark pending (with the nonce the callback must present) before
+      // spawning, so a fast agent callback always finds its request.
+      await patchNodeMeta(ctx, thread.id, {
+        linkState: "pending",
+        linkPendingAt: new Date().toISOString(),
+        linkNonce: nonce,
+        linkMode: args.mode,
+        linkNote: "",
+      });
+      await upsertWork(ctx, {
+        nodeId: thread.id,
+        title:
+          args.mode === "new"
+            ? `Link “${thread.title}” to a new real side chat`
+            : `Link “${thread.title}” to “${args.existingTitle}”`,
+        status: "working",
+        detail: "Your agent is on it — the thread shows linked only once the real chat id is reported back.",
+        source: "sync",
+        externalKey: `link:${thread.id}`,
+      });
+
+      let task: string;
+      if (args.mode === "new") {
+        const recent = await db
+          .select()
+          .from(schema.messages)
+          .where(eq(schema.messages.nodeId, thread.id))
+          .orderBy(desc(schema.messages.createdAt), desc(schema.messages.id))
+          .limit(20);
+        const transcript = recent
+          .reverse()
+          .filter((m) => m.state === "done" && m.kind === "text" && m.role !== "system" && m.body)
+          .map((m) => `${m.role === "user" ? "Dayne" : "Muse"}: ${m.body.slice(0, 800)}`)
+          .join("\n\n")
+          .slice(-6000);
+        task = [
+          `Dayne pressed "Link chat" on a local-only thread in his "Muse" hub Space (slug: muse): "${thread.title}" (hub node ${thread.id}). He wants two-way sync, which needs a real Muse chat behind this thread. You are his Muse agent Gang; the hub cannot create chats itself, so you are the bridge. Work silently through the hub's actions — do not post a chat report unless something needs Dayne's decision.`,
+          `1. CREATE: use your chat tools to create a NEW real side chat titled "${thread.title}". Do not reuse an existing chat and do not use the main chat. Note the new chat's real id exactly as your tools report it — never invent, guess or derive an id.`,
+          transcript
+            ? `2. SEED (best effort): if your tools let you post an opening context message into the new side chat, add one clearly-labelled handoff note (as Muse, never as Dayne's words) summarising that this chat continues the hub thread "${thread.title}", with this recent hub transcript for context:\n\n${transcript}\n\nIf seeding is not possible, skip it — the link still counts, and Dayne's next "Send to Muse" message will land there.`
+            : `2. SEED: the hub thread has no messages yet, so there is nothing to seed.`,
+          `3. REPORT (always, exactly once): call the completeChatLink action of the muse space. On success: {"nodeId":${thread.id},"nonce":"${nonce}","status":"ok","externalKey":"<the real chat id from step 1>","linkedTitle":"<the new chat's actual title>","note":"<one line>"}. If creation is impossible or the id cannot be confirmed: {"nodeId":${thread.id},"nonce":"${nonce}","status":"failed","note":"<why>"} — never claim a link that did not happen.`,
+          `4. FINISH (only after a successful report): call completeChatSync with {"nodeId":<the nodeId completeChatLink returned>,"status":"ok","note":"Linked to new real side chat"}.`,
+        ].join("\n\n");
+      } else {
+        task = [
+          `Dayne pressed "Link chat" on a local-only thread in his "Muse" hub Space (slug: muse): "${thread.title}" (hub node ${thread.id}), and asked to link it to his existing real Muse chat named "${args.existingTitle}". You are his Muse agent Gang; the hub cannot reach Muse chats itself, so you are the bridge. Work silently through the hub's actions — do not post a chat report unless something needs Dayne's decision. Skip anything Court-related entirely.`,
+          `1. FIND: identify the exact real Muse chat Dayne named ("${args.existingTitle}") with your chat tools and note its real chat id exactly as reported — never invent, guess or derive an id, and never substitute a different chat or create a new one. If it cannot be found, or several chats match and you cannot tell which he means, that is a failed link (step 2), not a guess.`,
+          `2. REPORT (always, exactly once): call the completeChatLink action of the muse space. On success: {"nodeId":${thread.id},"nonce":"${nonce}","status":"ok","externalKey":"<the real chat id from step 1>","linkedTitle":"<that chat's actual title>","note":"<one line>"}. On failure: {"nodeId":${thread.id},"nonce":"${nonce}","status":"failed","note":"<why: not found / ambiguous / no access>"}. Note: if that real chat already has a thread in the hub, completeChatLink merges this local thread into it (messages move, nothing lost) and returns that thread's nodeId — use the returned nodeId below.`,
+          `3. RECEIVE (only after a successful report): read that real chat's recent history (newest ~50 messages; import dedupes) and push it via importHistory {"chatNodeId":<returned nodeId>,"messages":[{"id":"<stable message id if you have one>","role":"user|assistant","text":"...","createdAt":"<ISO>"}]}, then call completeChatSync {"nodeId":<returned nodeId>,"status":"ok","note":"Linked to existing chat; history imported"}.`,
+        ].join("\n\n");
+      }
+
+      const result = await ctx.agent.spawnTask(task, {
+        expectsAction: "completeChatLink",
+        dedupeKey: `muse-link-${thread.id}-${nonce}`,
+      });
+      if (!result.ok) {
+        await patchNodeMeta(ctx, thread.id, {
+          linkState: "failed",
+          linkPendingAt: "",
+          linkNonce: "",
+          linkNote: `Link couldn't start: ${result.error}`,
+        });
+        await upsertWork(ctx, {
+          nodeId: thread.id,
+          title: `Link “${thread.title}”`,
+          status: "failed",
+          detail: `Link couldn't start: ${result.error}`,
+          externalKey: `link:${thread.id}`,
+        });
+        ctx.invalidateQueries();
+        return { ok: false, error: result.error };
+      }
+      ctx.invalidateQueries();
+      return { ok: true, error: null };
+    },
+  }),
+
+  completeChatLink: defineAction({
+    description:
+      "Agent callback finishing a Link request: with status 'ok' and the real chat id as externalKey, attaches the hub thread to that real Muse chat (merging into its existing hub thread if one already exists) so two-way sync starts; with 'failed' records the honest reason. The nonce must match the pending request, so cancelled or superseded links change nothing.",
+    request: z.object({
+      nodeId: z.number().int(),
+      nonce: z.string().trim().min(1).max(100),
+      status: z.enum(["ok", "failed"]),
+      externalKey: z.string().trim().max(200).default(""),
+      linkedTitle: z.string().trim().max(200).default(""),
+      note: z.string().trim().max(500).default(""),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      nodeId: z.number(),
+      mergedIntoNodeId: z.number().nullable(),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [thread] = await db
+        .select()
+        .from(schema.nodes)
+        .where(eq(schema.nodes.id, args.nodeId))
+        .limit(1);
+      if (!thread || thread.kind !== "chat") {
+        return {
+          ok: false,
+          nodeId: args.nodeId,
+          mergedIntoNodeId: null,
+          error: "That chat no longer exists — nothing was linked.",
+        };
+      }
+      const meta = parseMeta(thread.meta);
+      if (meta.linkState !== "pending" || meta.linkNonce !== args.nonce) {
+        return {
+          ok: false,
+          nodeId: thread.id,
+          mergedIntoNodeId: null,
+          error:
+            "No matching pending link (cancelled or superseded) — nothing was changed.",
+        };
+      }
+      if (args.status === "failed") {
+        const note = args.note || "Link failed — no reason reported.";
+        await patchNodeMeta(ctx, thread.id, {
+          linkState: "failed",
+          linkPendingAt: "",
+          linkNonce: "",
+          linkNote: note,
+        });
+        await db.insert(schema.messages).values({
+          nodeId: thread.id,
+          role: "system",
+          body: `Link failed: ${note} This thread is still local-only — tap Link to try again.`,
+        });
+        await upsertWork(ctx, {
+          nodeId: thread.id,
+          title: `Link “${thread.title}”`,
+          status: "failed",
+          detail: note,
+          externalKey: `link:${thread.id}`,
+        });
+        ctx.invalidateQueries();
+        return { ok: true, nodeId: thread.id, mergedIntoNodeId: null, error: null };
+      }
+      if (!args.externalKey) {
+        return {
+          ok: false,
+          nodeId: thread.id,
+          mergedIntoNodeId: null,
+          error: "No real chat id was reported — refusing to link without one.",
+        };
+      }
+      const canonical = canonicalExternalKey("chat", args.externalKey);
+      const linkedTitle = args.linkedTitle || thread.title;
+      if (/court/i.test(linkedTitle) || /court/i.test(canonical) || threadLink(thread).court) {
+        return {
+          ok: false,
+          nodeId: thread.id,
+          mergedIntoNodeId: null,
+          error: "Court stays in Court — that chat is not linked into this hub.",
+        };
+      }
+      const chats = await db
+        .select()
+        .from(schema.nodes)
+        .where(eq(schema.nodes.kind, "chat"));
+      const existing = chats.find(
+        (n) =>
+          n.id !== thread.id &&
+          n.externalKey &&
+          canonicalExternalKey("chat", n.externalKey) === canonical,
+      );
+      await setChatUnlinked(ctx, canonical, false);
+      const now = new Date().toISOString();
+
+      if (existing) {
+        // That real chat already has a hub thread: merge this local
+        // thread into it rather than leaving two nodes on one key
+        // (which sync/dedupe would fight over). Messages and tracked
+        // work move; exact duplicates of already-imported messages go.
+        const targetMessages = await db
+          .select({ externalKey: schema.messages.externalKey })
+          .from(schema.messages)
+          .where(eq(schema.messages.nodeId, existing.id));
+        const targetKeys = new Set(
+          targetMessages
+            .map((m) => m.externalKey)
+            .filter((k): k is string => Boolean(k)),
+        );
+        const localMessages = await db
+          .select()
+          .from(schema.messages)
+          .where(eq(schema.messages.nodeId, thread.id));
+        const duplicateIds = localMessages
+          .filter((m) => m.externalKey && targetKeys.has(m.externalKey))
+          .map((m) => m.id);
+        if (duplicateIds.length > 0) {
+          await db
+            .delete(schema.messages)
+            .where(inArray(schema.messages.id, duplicateIds));
+        }
+        await db
+          .update(schema.messages)
+          .set({ nodeId: existing.id })
+          .where(eq(schema.messages.nodeId, thread.id));
+        await db
+          .update(schema.workItems)
+          .set({ nodeId: existing.id })
+          .where(eq(schema.workItems.nodeId, thread.id));
+        const targetMeta = parseMeta(existing.meta);
+        await db
+          .update(schema.nodes)
+          .set({
+            folderId: existing.folderId ?? thread.folderId,
+            pinned: existing.pinned === 1 || thread.pinned === 1 ? 1 : 0,
+            status: "synced",
+            meta: JSON.stringify({
+              ...targetMeta,
+              linkState: "linked",
+              linkedTitle,
+              linkedAt: now,
+              linkPendingAt: "",
+              linkNonce: "",
+              linkNote: args.note,
+              mergedFromTitle: thread.title,
+              lastOpenedAt: now,
+            }),
+            updatedAt: new Date(),
+          })
+          .where(eq(schema.nodes.id, existing.id));
+        await db.delete(schema.nodes).where(eq(schema.nodes.id, thread.id));
+        await db.insert(schema.messages).values({
+          nodeId: existing.id,
+          role: "system",
+          body: `Merged the local hub thread “${thread.title}” into this linked chat (“${linkedTitle}”) — its messages moved here, nothing was lost. Two-way sync runs on this thread: “Send to Muse” delivers into the real chat, replies import on sync.`,
+        });
+        await upsertWork(ctx, {
+          nodeId: existing.id,
+          title: `Link “${thread.title}”`,
+          status: "done",
+          detail: `Linked to “${linkedTitle}” — merged into its existing hub thread.`,
+          externalKey: `link:${thread.id}`,
+        });
+        await refreshQueuedCount(ctx, existing.id);
+        ctx.invalidateQueries();
+        return {
+          ok: true,
+          nodeId: existing.id,
+          mergedIntoNodeId: existing.id,
+          error: null,
+        };
+      }
+
+      await db
+        .update(schema.nodes)
+        .set({
+          externalKey: canonical,
+          status: "synced",
+          meta: JSON.stringify({
+            ...meta,
+            linkState: "linked",
+            linkedTitle,
+            linkedAt: now,
+            linkPendingAt: "",
+            linkNonce: "",
+            linkNote: args.note,
+            queuedCount: 0,
+          }),
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.nodes.id, thread.id));
+      await db.insert(schema.messages).values({
+        nodeId: thread.id,
+        role: "system",
+        body: `Linked to the real Muse chat “${linkedTitle}” — two-way sync is on. “Send to Muse” mode delivers into that chat and imports the reply; Fast/Agent stay in this hub. Messages already here were not sent anywhere.`,
+      });
+      await upsertWork(ctx, {
+        nodeId: thread.id,
+        title: `Link “${thread.title}”`,
+        status: "done",
+        detail: `Linked to “${linkedTitle}” — two-way sync on.`,
+        externalKey: `link:${thread.id}`,
+      });
+      ctx.invalidateQueries();
+      return { ok: true, nodeId: thread.id, mergedIntoNodeId: null, error: null };
+    },
+  }),
+
+  unlinkChat: defineAction({
+    description:
+      "Unlinks a chat from its real Muse chat (back to local-only; the real chat itself is untouched and inventory sync won't re-add it until re-linked), or cancels a pending link request. Queued-but-undelivered messages are marked failed, never silently dropped.",
+    request: z.object({ nodeId: z.number().int() }),
+    response: z.object({
+      ok: z.boolean(),
+      wasLinked: z.boolean(),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      requireAgentAuthority(ctx);
+      const db = ctx.db<typeof schema>();
+      const [thread] = await db
+        .select()
+        .from(schema.nodes)
+        .where(eq(schema.nodes.id, args.nodeId))
+        .limit(1);
+      if (!thread || thread.kind !== "chat") throw new Error("That chat no longer exists.");
+      const link = threadLink(thread);
+      if (link.peer) {
+        return {
+          ok: false,
+          wasLinked: false,
+          error: `This is a peer thread with ${link.peerLabel}, not a linked chat — unlink doesn't apply.`,
+        };
+      }
+      const meta = parseMeta(thread.meta);
+      if (!link.linked && meta.linkState !== "pending") {
+        return {
+          ok: false,
+          wasLinked: false,
+          error: "This thread is already local-only — nothing to unlink.",
+        };
+      }
+      if (!link.linked) {
+        // Cancel the pending request; its late callback is refused by
+        // the nonce check in completeChatLink.
+        await patchNodeMeta(ctx, thread.id, {
+          linkState: "",
+          linkPendingAt: "",
+          linkNonce: "",
+          linkNote: "",
+        });
+        await db.insert(schema.messages).values({
+          nodeId: thread.id,
+          role: "system",
+          body: "Link cancelled — this thread stays local-only. If your agent already created a real side chat for it, that chat still exists in Muse, just unlinked here.",
+        });
+        await upsertWork(ctx, {
+          nodeId: thread.id,
+          title: `Link “${thread.title}”`,
+          status: "blocked",
+          detail: "Link cancelled before it completed.",
+          externalKey: `link:${thread.id}`,
+        });
+        ctx.invalidateQueries();
+        return { ok: true, wasLinked: false, error: null };
+      }
+      const linkedTitle =
+        typeof meta.linkedTitle === "string" && meta.linkedTitle
+          ? meta.linkedTitle
+          : thread.title;
+      if (thread.externalKey) {
+        await setChatUnlinked(
+          ctx,
+          canonicalExternalKey("chat", thread.externalKey),
+          true,
+        );
+      }
+      // Anything queued but not yet delivered can no longer go — mark
+      // it failed in place rather than pretending it sent.
+      const queued = await queuedMessages(ctx, thread.id);
+      for (const m of queued) {
+        const payload = messagePayload(m);
+        payload.syncState = "failed";
+        payload.syncNote = "Unlinked before delivery — not sent.";
+        await db
+          .update(schema.messages)
+          .set({ payload: JSON.stringify(payload) })
+          .where(eq(schema.messages.id, m.id));
+      }
+      await db
+        .update(schema.nodes)
+        .set({
+          externalKey: null,
+          status: "",
+          meta: JSON.stringify({
+            ...meta,
+            linkState: "",
+            linkedTitle: "",
+            linkedAt: "",
+            linkPendingAt: "",
+            linkNonce: "",
+            linkNote: "",
+            syncPendingAt: "",
+            queuedCount: 0,
+          }),
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.nodes.id, thread.id));
+      await db.insert(schema.messages).values({
+        nodeId: thread.id,
+        role: "system",
+        body: `Unlinked from the real Muse chat “${linkedTitle}” — this thread is local-only again. The real chat still exists in Muse; nothing here delivers there now, and inventory sync won't re-add it until you link again.${queued.length > 0 ? ` ${queued.length} queued message${queued.length === 1 ? " was" : "s were"} marked not sent.` : ""}`,
+      });
+      const [syncWork] = await db
+        .select()
+        .from(schema.workItems)
+        .where(eq(schema.workItems.externalKey, `sync:${thread.id}`))
+        .limit(1);
+      if (syncWork && (syncWork.status === "working" || syncWork.status === "queued")) {
+        await upsertWork(ctx, {
+          nodeId: thread.id,
+          title: `Sync “${thread.title}”`,
+          status: "blocked",
+          detail: "Unlinked — sync stopped.",
+          externalKey: `sync:${thread.id}`,
+        });
+      }
+      ctx.invalidateQueries();
+      return { ok: true, wasLinked: true, error: null };
     },
   }),
 

@@ -878,7 +878,26 @@ export function NodeTile({
         <span style={{ color: "var(--teal)" }}>peer · {metaStr(node, "peerLabel") || metaStr(node, "peer")}</span>
       )}
       {node.kind === "chat" && !metaStr(node, "peer") && node.externalKey?.startsWith("muse-chat:") && (
-        <span style={{ color: "var(--teal)" }}>linked · two-way</span>
+        <span style={{ color: "var(--teal)" }}>
+          linked{metaStr(node, "linkedTitle") && metaStr(node, "linkedTitle") !== node.title ? ` · ${metaStr(node, "linkedTitle")}` : " · two-way"}
+        </span>
+      )}
+      {node.kind === "chat" && !metaStr(node, "peer") && !node.externalKey?.startsWith("muse-chat:") && (
+        <span
+          style={
+            metaStr(node, "linkState") === "pending"
+              ? { color: "var(--accent)" }
+              : metaStr(node, "linkState") === "failed"
+                ? { color: "var(--danger)" }
+                : undefined
+          }
+        >
+          {metaStr(node, "linkState") === "pending"
+            ? "linking…"
+            : metaStr(node, "linkState") === "failed"
+              ? "link failed · local-only"
+              : "local-only"}
+        </span>
       )}
       {node.kind === "chat" && metaNum(node, "queuedCount") > 0 && (
         <span style={{ color: "var(--accent)" }}>
