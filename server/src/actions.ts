@@ -17,6 +17,7 @@ import {
   type ActionsModule,
   type Ctx,
 } from "@hatch/space-sdk";
+import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, inArray, like } from "drizzle-orm";
 import { contracts } from "@space/privileged";
 import * as schema from "./schema";
@@ -114,6 +115,14 @@ const workOut = z.object({
   status: z.enum(schema.WORK_STATUSES),
   detail: z.string(),
   source: z.string(),
+  priority: z.enum(["low", "normal", "high", "urgent"]),
+  progress: z.number(),
+  dueAt: z.string().nullable(),
+  parentKey: z.string().nullable(),
+  tags: z.array(z.string()),
+  evidence: z.string(),
+  startedAt: z.string().nullable(),
+  completedAt: z.string().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -126,6 +135,14 @@ function toWork(row: typeof schema.workItems.$inferSelect): z.infer<typeof workO
     status: row.status,
     detail: row.detail,
     source: row.source,
+    priority: (["low", "normal", "high", "urgent"].includes(row.priority) ? row.priority : "normal") as "low" | "normal" | "high" | "urgent",
+    progress: Math.max(0, Math.min(100, row.progress ?? 0)),
+    dueAt: row.dueAt ?? null,
+    parentKey: row.parentKey ?? null,
+    tags: parseMeta(row.tags).items instanceof Array ? (parseMeta(row.tags).items as string[]) : [],
+    evidence: row.evidence ?? "",
+    startedAt: row.startedAt ?? null,
+    completedAt: row.completedAt ?? null,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
@@ -185,7 +202,7 @@ const CARD_INSTRUCTIONS = [
 ].join("\n");
 
 const WORK_INSTRUCTIONS = [
-  `TRACK YOUR WORK in this thread: call the reportWork action of the muse space as work progresses — {"nodeId":<thread node id>,"workKey":"<stable slug for this job>","title":"<short job title>","status":"working|blocked|done|failed","detail":"<current step, or result with evidence: space slug edited, what changed, links>"}. Report "working" when you start something substantial (edits, builds, sends, research), "blocked" the moment something stops you (approval needed, missing access, decision needed), and "done"/"failed" with the outcome. The thread shows a live work tracker from these reports; stale "working" with no finish reads as a hang, so always close the loop.`,
+  `TRACK YOUR WORK in this thread: call reportWork with {"nodeId":<thread node id>,"workKey":"<stable slug>","title":"<task>","status":"queued|working|blocked|done|failed|cancelled","detail":"<current step>","priority":"low|normal|high|urgent","progress":0-100,"dueAt":"<ISO date or null>","parentKey":"<parent workKey or null>","tags":["..."],"evidence":"<verified result, changed Space slug/path, links, build/test/deploy output>"}. Use a parent task plus stable child workKeys for multi-stage projects, and update the same keys rather than creating duplicates. Report progress at meaningful transitions, record blockers immediately, and finish every started item with done/failed/blocked/cancelled. Never claim done without concrete evidence; dispatch and timeout are not completion.`,
 ].join("\n");
 
 function cardSummary(kind: string, payloadRaw: string): string {
@@ -218,6 +235,12 @@ async function upsertWork(
     detail?: string;
     source?: string;
     externalKey?: string;
+    priority?: "low" | "normal" | "high" | "urgent";
+    progress?: number;
+    dueAt?: string | null;
+    parentKey?: string | null;
+    tags?: string[];
+    evidence?: string;
   },
 ): Promise<number> {
   const db = ctx.db<typeof schema>();
@@ -236,6 +259,16 @@ async function upsertWork(
           status: args.status,
           ...(args.detail !== undefined ? { detail: args.detail } : {}),
           ...(args.nodeId !== null ? { nodeId: args.nodeId } : {}),
+          ...(args.priority !== undefined ? { priority: args.priority } : {}),
+          ...(args.progress !== undefined ? { progress: Math.max(0, Math.min(100, Math.round(args.progress))) } : {}),
+          ...(args.dueAt !== undefined ? { dueAt: args.dueAt } : {}),
+          ...(args.parentKey !== undefined ? { parentKey: args.parentKey } : {}),
+          ...(args.tags !== undefined ? { tags: JSON.stringify({ items: args.tags.slice(0, 20).map(t => t.slice(0, 40)) }) } : {}),
+          ...(args.evidence !== undefined ? { evidence: args.evidence } : {}),
+          ...(args.status === "working" && !existing.startedAt ? { startedAt: now.toISOString() } : {}),
+          ...(args.status === "done" || args.status === "failed" || args.status === "denied" || args.status === "cancelled" ? { completedAt: now.toISOString(), progress: args.status === "done" ? 100 : existing.progress } : {}),
+          ...(["queued", "working", "blocked", "accepted"].includes(args.status) ? { completedAt: null } : {}),
+          ...(args.status === "working" && existing.completedAt ? { progress: 0 } : {}),
           updatedAt: now,
         })
         .where(eq(schema.workItems.id, existing.id));
@@ -251,6 +284,14 @@ async function upsertWork(
       detail: args.detail ?? "",
       source: args.source ?? "agent",
       externalKey: args.externalKey ?? null,
+      priority: args.priority ?? "normal",
+      progress: Math.max(0, Math.min(100, Math.round(args.progress ?? (args.status === "done" ? 100 : 0)))),
+      dueAt: args.dueAt ?? null,
+      parentKey: args.parentKey ?? null,
+      tags: JSON.stringify({ items: (args.tags ?? []).slice(0, 20).map(t => t.slice(0, 40)) }),
+      evidence: args.evidence ?? "",
+      startedAt: args.status === "working" ? now.toISOString() : null,
+      completedAt: ["done", "failed", "denied", "cancelled"].includes(args.status) ? now.toISOString() : null,
       createdAt: now,
       updatedAt: now,
     })
@@ -2632,7 +2673,29 @@ export const Actions = {
     }),
     response: z.object({ ok: z.boolean() }),
     async handler(ctx, args) {
-      if (isSecretPath(args.path)) return { ok: false };
+      // Revalidate the callback path against the current allowlisted snapshot;
+      // a callback must not be able to create previews for arbitrary paths.
+      const cleaned = cleanFileEntry({
+        path: args.path,
+        type: "file",
+        size: null,
+        mtime: null,
+      });
+      if (!cleaned || cleaned.path !== args.path) return { ok: false };
+      const meta = await getMeta(ctx);
+      const version = Number(meta.get("files_version") ?? "0") || 0;
+      const [entry] = await ctx
+        .db<typeof schema>()
+        .select()
+        .from(schema.fileEntries)
+        .where(
+          and(
+            eq(schema.fileEntries.version, version),
+            eq(schema.fileEntries.path, args.path),
+          ),
+        )
+        .limit(1);
+      if (!entry || previewRefusal(entry)) return { ok: false };
       const content = args.state === "done" ? args.content.slice(0, 30000) : "";
       await ctx
         .db<typeof schema>()
@@ -3354,9 +3417,11 @@ export const Actions = {
         `Threads to sync (most recently active first):`,
         ...lines,
         ``,
-        `For EACH thread, in order:`,
-        ...syncInstructionsFor(targets[0] as NodeRow, threadLink(targets[0] as NodeRow)).slice(1),
-        `(Apply those three steps per thread with that thread's node id / peer slug.)`,
+        `For EACH thread, in order, execute a separate complete block below. Never reuse another thread's node id, peer slug, title, or external key:`,
+        ...targets.flatMap((node, index) => [
+          `THREAD ${index + 1} — hub node ${node.id}`,
+          ...syncInstructionsFor(node, threadLink(node)),
+        ]),
         ``,
         `Prioritise threads with queued outbound messages and peer threads (replies). If a thread cannot be identified or a peer is not connected, completeChatSync it as "partial" with the reason and move on — never guess a destination, never claim a send that did not happen, never import invented messages.`,
         `When every thread is done, call completeChatSync once more with {"status":"ok","note":"<summary>"} (no nodeId) to stamp the global sync.`,
@@ -3438,7 +3503,15 @@ export const Actions = {
       let updated = 0;
       for (const row of rows) {
         const payload = messagePayload(row);
-        if (payload.syncState === "sent" && args.status === "sent") continue;
+        // Only outbound user messages that are still queued/failed may be
+        // acknowledged. Never let a callback rewrite imported or assistant
+        // messages merely by guessing their numeric ids.
+        if (
+          row.role !== "user" ||
+          (payload.syncState !== "queued" && payload.syncState !== "failed")
+        ) {
+          continue;
+        }
         payload.syncState = args.status;
         payload.syncedAt = new Date().toISOString();
         if (args.note) payload.syncNote = args.note;
@@ -4081,9 +4154,109 @@ export const Actions = {
     },
   }),
 
+  handoffToMainChat: defineAction({
+    description:
+      "Creates a tracked handoff asking Gang to publish the supplied instruction as a user-visible message in Muse main chat. Gang must use a real supported main-chat posting capability and report posted/blocked/failed; spawnTask acceptance alone is not proof of posting.",
+    request: z.object({
+      text: z.string().trim().min(1).max(12000),
+      title: z.string().trim().min(1).max(200).default("Main chat handoff"),
+      nodeId: z.number().int().optional(),
+    }),
+    response: z.object({ ok: z.boolean(), workKey: z.string(), error: z.string().nullable() }),
+    async handler(ctx, args) {
+      requireAgentAuthority(ctx);
+      const db = ctx.db<typeof schema>();
+      if (args.nodeId !== undefined) {
+        const [thread] = await db.select().from(schema.nodes).where(eq(schema.nodes.id, args.nodeId)).limit(1);
+        if (!thread || thread.kind !== "chat") throw new Error("That chat no longer exists.");
+        await db.insert(schema.messages).values({
+          nodeId: args.nodeId,
+          role: "user",
+          body: args.text,
+          payload: JSON.stringify({ origin: "main-chat-handoff" }),
+        });
+      }
+      const workKey = `main-chat-handoff:${randomUUID()}`;
+      await upsertWork(ctx, {
+        nodeId: args.nodeId ?? null,
+        title: args.title,
+        status: "working",
+        detail: "Gang received the handoff request. Waiting for verified main-chat posting evidence.",
+        source: "handoff",
+        externalKey: workKey,
+        priority: "high",
+        progress: 10,
+        tags: ["main-chat", "handoff"],
+      });
+      const task = [
+        `MAIN-CHAT HANDOFF REQUEST — work key ${workKey}`,
+        `Dayne explicitly asked you to relay the exact instruction below into his Muse main chat as a user-visible message, so he can continue there and commission the work from the main chat.`,
+        `Use a real, supported main-chat message/post action available in your current runtime. Do not invent a deep link, do not treat this task's own spawnTask execution as a main-chat post, and do not claim delivery based on intent.`,
+        `If you can post it, publish the text verbatim (or preserve all instructions without changing their meaning), then call reportMainChatHandoff with state "posted" and evidence that identifies the actual destination/message or other verifiable confirmation.`,
+        `If no supported main-chat posting capability is available, call reportMainChatHandoff with state "blocked" and explain that limitation. Include the exact text below in evidence as a ready-to-copy fallback. Do not silently substitute a Muse hub reply for the main-chat post.`,
+        `If the posting attempt fails, report state "failed" and the concrete error.`,
+        `Always call reportMainChatHandoff with workKey "${workKey}".`,
+        `EXACT INSTRUCTION TO RELAY:`,
+        args.text,
+      ].join("\n\n");
+      const result = await ctx.agent.spawnTask(task, {
+        expectsAction: "reportMainChatHandoff",
+        dedupeKey: workKey,
+      });
+      if (!result.ok) {
+        await upsertWork(ctx, {
+          nodeId: args.nodeId ?? null,
+          title: args.title,
+          status: "failed",
+          detail: `Gang could not start the handoff task: ${result.error}`,
+          source: "handoff",
+          externalKey: workKey,
+          progress: 0,
+          evidence: result.error,
+        });
+        ctx.invalidateQueries();
+        return { ok: false, workKey, error: result.error };
+      }
+      ctx.invalidateQueries();
+      return { ok: true, workKey, error: null };
+    },
+  }),
+
+  reportMainChatHandoff: defineAction({
+    description:
+      "Gang callback for handoffToMainChat. Marks posted only with actual delivery evidence; blocked means no supported posting route was available. This updates the tracked task but does not itself post to main chat.",
+    request: z.object({
+      workKey: z.string().trim().min(1).max(200),
+      state: z.enum(["posted", "blocked", "failed"]),
+      evidence: z.string().trim().min(1).max(4000),
+    }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [existing] = await db.select().from(schema.workItems)
+        .where(eq(schema.workItems.externalKey, args.workKey)).limit(1);
+      if (!existing || existing.source !== "handoff") {
+        throw new Error("Unknown or expired handoff key.");
+      }
+      await upsertWork(ctx, {
+        nodeId: existing.nodeId,
+        title: existing.title,
+        status: args.state === "posted" ? "done" : args.state,
+        detail: args.evidence,
+        source: "handoff",
+        externalKey: args.workKey,
+        priority: existing.priority as "low" | "normal" | "high" | "urgent",
+        progress: args.state === "posted" ? 100 : args.state === "blocked" ? existing.progress : 0,
+        evidence: args.evidence,
+      });
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
   reportWork: defineAction({
     description:
-      "Agent callback tracking work in a chat thread: upserts a work item by workKey with status queued|working|blocked|done|failed|proposed|accepted|denied and a detail line (current step, or result with evidence). The thread's work tracker and Home show it live.",
+      "Agent callback tracking work in a chat thread: upserts a work item by stable workKey with lifecycle status, priority, progress, due date, parent task key, tags and verified completion evidence. The thread's work tracker and Home show it live.",
     request: z.object({
       nodeId: z.number().int().optional(),
       workKey: z.string().trim().min(1).max(200),
@@ -4091,6 +4264,12 @@ export const Actions = {
       status: z.enum(schema.WORK_STATUSES),
       detail: z.string().max(4000).default(""),
       source: z.string().trim().max(40).default("agent"),
+      priority: z.enum(["low", "normal", "high", "urgent"]).optional(),
+      progress: z.number().min(0).max(100).optional(),
+      dueAt: z.string().max(60).nullable().optional(),
+      parentKey: z.string().trim().max(200).nullable().optional(),
+      tags: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
+      evidence: z.string().max(4000).optional(),
     }),
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
@@ -4101,15 +4280,52 @@ export const Actions = {
         detail: args.detail,
         source: args.source,
         externalKey: args.workKey,
+        priority: args.priority,
+        progress: args.progress,
+        dueAt: args.dueAt,
+        parentKey: args.parentKey,
+        tags: args.tags,
+        evidence: args.evidence,
       });
       ctx.invalidateQueries();
       return { id };
     },
   }),
 
+  manageWorkItem: defineAction({
+    description:
+      "User-side task management: change priority, progress, due date or lifecycle state for a tracked task. Cancelling is explicit; it does not claim to stop an already-running external agent process.",
+    request: z.object({
+      id: z.number().int(),
+      priority: z.enum(["low", "normal", "high", "urgent"]).optional(),
+      progress: z.number().min(0).max(100).optional(),
+      dueAt: z.string().max(60).nullable().optional(),
+      status: z.enum(["queued", "working", "blocked", "cancelled"]).optional(),
+    }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [item] = await db.select().from(schema.workItems)
+        .where(eq(schema.workItems.id, args.id)).limit(1);
+      if (!item) throw new Error("That task no longer exists.");
+      const now = new Date();
+      await db.update(schema.workItems).set({
+        ...(args.priority !== undefined ? { priority: args.priority } : {}),
+        ...(args.progress !== undefined ? { progress: Math.round(args.progress) } : {}),
+        ...(args.dueAt !== undefined ? { dueAt: args.dueAt } : {}),
+        ...(args.status !== undefined ? { status: args.status } : {}),
+        ...(args.status === "working" && !item.startedAt ? { startedAt: now.toISOString() } : {}),
+        ...(args.status === "cancelled" ? { completedAt: now.toISOString() } : {}),
+        updatedAt: now,
+      }).where(eq(schema.workItems.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
   clearFinishedWork: defineAction({
     description:
-      "Clears finished tracked-work rows (done/failed/denied) for one thread, or everywhere when nodeId is omitted. Active work is never cleared.",
+      "Clears finished tracked-work rows (done/failed/denied/cancelled) for one thread, or everywhere when nodeId is omitted. Active work is never cleared.",
     request: z.object({ nodeId: z.number().int().optional() }),
     response: z.object({ cleared: z.number() }),
     async handler(ctx, args) {
@@ -4119,7 +4335,7 @@ export const Actions = {
         .from(schema.workItems)
         .where(
           and(
-            inArray(schema.workItems.status, ["done", "failed", "denied"]),
+            inArray(schema.workItems.status, ["done", "failed", "denied", "cancelled"]),
             ...(args.nodeId !== undefined
               ? [eq(schema.workItems.nodeId, args.nodeId)]
               : []),

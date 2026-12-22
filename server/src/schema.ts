@@ -115,12 +115,13 @@ export const WORK_STATUSES = [
   "proposed",
   "accepted",
   "denied",
+  "cancelled",
 ] as const;
 export type WorkStatus = (typeof WORK_STATUSES)[number];
 
-// Tracked work tied to a chat thread: agent tasks, space edits, builds,
-// accepted proposals, sync deliveries. The agent reports progress via
-// reportWork; dispatch points create the initial queued/working row.
+// Tracked work is a small task graph: stable keys, parent/child grouping,
+// priority, progress, due dates, tags and completion evidence. Agent reports
+// are append/update events on the same stable task identity.
 export const workItems = sqliteTable("work_items", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   nodeId: integer("node_id"),
@@ -131,6 +132,15 @@ export const workItems = sqliteTable("work_items", {
   source: text("source").notNull().default("agent"),
   // Stable key for upserts (e.g. "msg:123", agent-chosen slug).
   externalKey: text("external_key"),
+  // Hierarchical task management. parentKey references another work item's externalKey.
+  priority: text("priority").notNull().default("normal"),
+  progress: integer("progress").notNull().default(0),
+  dueAt: text("due_at"),
+  parentKey: text("parent_key"),
+  tags: text("tags").notNull().default("[]"),
+  evidence: text("evidence").notNull().default(""),
+  startedAt: text("started_at"),
+  completedAt: text("completed_at"),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),

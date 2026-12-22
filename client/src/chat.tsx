@@ -7,6 +7,7 @@ import {
   Check,
   ClipboardList,
   Copy,
+  CornerUpRight,
   GitBranch,
   Hammer,
   Info,
@@ -668,6 +669,25 @@ function Conversation({
     hub.refresh();
   };
 
+  const handoff = useMutation({
+    mutationFn: () => api.handoffToMainChat({
+      nodeId: chatId,
+      title: text.trim().slice(0, 90) || "Main chat handoff",
+      text: text.trim(),
+    }),
+    onSuccess: (r) => {
+      if (r.ok) {
+        setText("");
+        setError("");
+        hub.notice("Gang has the main-chat handoff. It will show as posted, blocked or failed in the work tracker; dispatch is not delivery.");
+      } else {
+        setError(r.error ?? "Handoff could not start. Your text is kept.");
+      }
+      invalidateThread();
+    },
+    onError: (e) => setError(e instanceof Error ? e.message : "Handoff failed. Your text is kept."),
+  });
+
   const send = useMutation({
     mutationFn: () => api.sendMessage({ nodeId: chatId, text: text.trim(), mode }),
     onSuccess: (result) => {
@@ -1273,6 +1293,16 @@ function Conversation({
             className="min-w-0 flex-1 resize-none rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-base text-[var(--text)] outline-none focus:border-[var(--accent)]"
           />
           <button
+            type="button"
+            aria-label="Hand off this instruction to Gang for the Muse main chat"
+            title="Ask Gang to post this exact instruction in the main chat"
+            disabled={!text.trim() || handoff.isPending}
+            onClick={() => handoff.mutate()}
+            className="rounded-full border border-[var(--teal)] p-3 text-[var(--teal)] disabled:opacity-40"
+          >
+            <CornerUpRight size={18} />
+          </button>
+          <button
             type="submit"
             aria-label="Send message"
             disabled={send.isPending}
@@ -1281,6 +1311,9 @@ function Conversation({
             <Send size={18} />
           </button>
         </form>
+        {handoff.isPending && (
+          <p className="mt-1 text-xs text-[var(--dim)]">Creating tracked main-chat handoff…</p>
+        )}
         {send.isPending && (
           <p className="mt-1 text-xs text-[var(--dim)]">
             {mode === "agent"
@@ -1314,6 +1347,7 @@ const WORK_META: Record<
   proposed: { label: "proposed — your call", color: "var(--accent)" },
   accepted: { label: "accepted", color: "var(--teal)" },
   denied: { label: "denied", color: "var(--dim)" },
+  cancelled: { label: "cancelled", color: "var(--dim)" },
 };
 
 export function WorkStatusChip({ status }: { status: WorkItem["status"] }) {
@@ -1348,9 +1382,14 @@ function WorkTracker({
 }) {
   const hub = useHub();
   const active = items.filter(
-    (w) => w.status === "working" || w.status === "queued" || w.status === "blocked" || w.status === "proposed",
+    (w) => ["working", "queued", "blocked", "proposed", "accepted"].includes(w.status),
   );
   const finished = items.filter((w) => !active.includes(w));
+  const manage = useMutation({
+    mutationFn: (args: { id: number; priority?: "low" | "normal" | "high" | "urgent"; status?: "queued" | "working" | "blocked" | "cancelled" }) => api.manageWorkItem(args),
+    onSuccess: onChanged,
+    onError: (e) => hub.notice(e instanceof Error ? e.message : "Task update failed."),
+  });
   const clear = useMutation({
     mutationFn: () => api.clearFinishedWork({ nodeId: chatId }),
     onSuccess: (r) => {
@@ -1369,9 +1408,41 @@ function WorkTracker({
         {w.detail && (
           <span className="block text-xs leading-snug text-[var(--dim)]">{w.detail}</span>
         )}
+        <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] text-[var(--dim)]">
+          <span>{w.priority} priority</span>
+          {w.parentKey && <span>↳ {w.parentKey}</span>}
+          {w.dueAt && <span>due {w.dueAt}</span>}
+          {w.tags.length > 0 && <span>{w.tags.join(" · ")}</span>}
+        </span>
+        {(w.progress > 0 || w.status === "working") && (
+          <span className="mt-1 block h-1 overflow-hidden rounded-full bg-[var(--raised)]">
+            <span className="block h-full rounded-full bg-[var(--accent)]" style={{ width: `${w.progress}%` }} />
+          </span>
+        )}
+        {w.evidence && w.evidence !== w.detail && (
+          <span className="mt-1 block whitespace-pre-wrap text-[11px] text-[var(--dim)]">Evidence: {w.evidence}</span>
+        )}
       </span>
-      <span className="font-mono2 shrink-0 text-[10px] text-[var(--dim)]">
-        {timeAgo(w.updatedAt)}
+      <span className="flex shrink-0 flex-col items-end gap-1">
+        <span className="font-mono2 text-[10px] text-[var(--dim)]">{timeAgo(w.updatedAt)}</span>
+        {active.includes(w) && (
+          <span className="flex gap-1">
+            <button
+              type="button"
+              aria-label={`Raise priority for ${w.title}`}
+              className="rounded-full border border-[var(--border)] px-2 py-0.5 text-[10px] text-[var(--dim)] disabled:opacity-40"
+              disabled={manage.isPending || w.priority === "urgent"}
+              onClick={() => manage.mutate({ id: w.id, priority: w.priority === "low" ? "normal" : w.priority === "normal" ? "high" : "urgent" })}
+            >Priority ↑</button>
+            <button
+              type="button"
+              aria-label={`Stop tracking task ${w.title}`}
+              className="rounded-full border border-[var(--border)] px-2 py-0.5 text-[10px] text-[var(--danger)] disabled:opacity-40"
+              disabled={manage.isPending}
+              onClick={() => manage.mutate({ id: w.id, status: "cancelled" })}
+            >Stop tracking</button>
+          </span>
+        )}
       </span>
     </li>
   );
