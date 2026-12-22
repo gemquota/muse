@@ -1,0 +1,16 @@
+{
+  "task_id": "example-task",
+  "title": "Example wake task",
+  "instructions": "Replace this with the full instructions for Gang. Verify the result independently before reporting completion.",
+  "context": {"why": "Example only; do not queue this unchanged."},
+  "constraints": {"idempotent": false, "timeoutSeconds": 3600, "verification": "fresh independent check"},
+  "node_id": null,
+  "work_key": "wake:example-task",
+  "external_key": "wake:example-task",
+  "reporting_identity": "gang",
+  "priority": "normal",
+  "tags": ["wake", "example"],
+  "idempotent": false,
+  "timeout_seconds": 3600,
+  "metadata": {"source": "gang-wake", "dispatch_status": "pending"}
+}

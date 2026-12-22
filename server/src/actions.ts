@@ -108,6 +108,8 @@ const feedItemOut = z.object({
   fetchedAt: z.string(),
 });
 
+const jsonObjectOut = z.record(z.string(), z.unknown());
+
 const workOut = z.object({
   id: z.number(),
   nodeId: z.number().nullable(),
@@ -115,6 +117,18 @@ const workOut = z.object({
   status: z.enum(schema.WORK_STATUSES),
   detail: z.string(),
   source: z.string(),
+  externalKey: z.string().nullable(),
+  workKey: z.string().nullable(),
+  taskId: z.string().nullable(),
+  instructions: z.string(),
+  context: jsonObjectOut,
+  constraints: jsonObjectOut,
+  reportingIdentity: z.string(),
+  dispatchStatus: z.enum(schema.DISPATCH_STATUSES),
+  dispatchPayload: jsonObjectOut,
+  executorStatus: z.enum(schema.EXECUTOR_STATUSES),
+  verificationStatus: z.enum(schema.VERIFICATION_STATUSES),
+  verificationEvidence: z.string(),
   priority: z.enum(["low", "normal", "high", "urgent"]),
   progress: z.number(),
   dueAt: z.string().nullable(),
@@ -127,7 +141,20 @@ const workOut = z.object({
   updatedAt: z.string(),
 });
 
+function parseJsonObject(raw: string | null | undefined): Record<string, unknown> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
 function toWork(row: typeof schema.workItems.$inferSelect): z.infer<typeof workOut> {
+  const tags = parseMeta(row.tags).items;
   return {
     id: row.id,
     nodeId: row.nodeId,
@@ -135,16 +162,94 @@ function toWork(row: typeof schema.workItems.$inferSelect): z.infer<typeof workO
     status: row.status,
     detail: row.detail,
     source: row.source,
+    externalKey: row.externalKey ?? null,
+    workKey: row.externalKey ?? null,
+    taskId: row.taskId ?? null,
+    instructions: row.instructions ?? "",
+    context: parseJsonObject(row.contextJson),
+    constraints: parseJsonObject(row.constraintsJson),
+    reportingIdentity: row.reportingIdentity ?? "",
+    dispatchStatus: row.dispatchStatus ?? "not_required",
+    dispatchPayload: parseJsonObject(row.dispatchPayloadJson),
+    executorStatus: row.executorStatus ?? "not_started",
+    verificationStatus: row.verificationStatus ?? "unverified",
+    verificationEvidence: row.verificationEvidence ?? "",
     priority: (["low", "normal", "high", "urgent"].includes(row.priority) ? row.priority : "normal") as "low" | "normal" | "high" | "urgent",
     progress: Math.max(0, Math.min(100, row.progress ?? 0)),
     dueAt: row.dueAt ?? null,
     parentKey: row.parentKey ?? null,
-    tags: parseMeta(row.tags).items instanceof Array ? (parseMeta(row.tags).items as string[]) : [],
+    tags: Array.isArray(tags) ? tags.filter((tag): tag is string => typeof tag === "string") : [],
     evidence: row.evidence ?? "",
     startedAt: row.startedAt ?? null,
     completedAt: row.completedAt ?? null,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
+const TASK_ID_PATTERN = /^[A-Za-z0-9._:-]{1,200}$/;
+
+function gangTaskDocument(row: typeof schema.workItems.$inferSelect) {
+  const work = toWork(row);
+  const constraints = work.constraints;
+  return {
+    task_id: work.taskId ?? work.externalKey ?? String(work.id),
+    title: work.title,
+    instructions: work.instructions,
+    context: work.context,
+    constraints,
+    node_id: work.nodeId,
+    work_key: work.workKey ?? work.taskId ?? String(work.id),
+    external_key: work.externalKey,
+    reporting_identity: work.reportingIdentity || "gang",
+    priority: work.priority,
+    tags: work.tags,
+    idempotent: constraints.idempotent === true,
+    timeout_seconds:
+      typeof constraints.timeoutSeconds === "number"
+        ? constraints.timeoutSeconds
+        : typeof constraints.timeout_seconds === "number"
+          ? constraints.timeout_seconds
+          : 3600,
+    metadata: {
+      source: work.source,
+      dispatch_status: work.dispatchStatus,
+      executor_status: work.executorStatus,
+      verification_status: work.verificationStatus,
+    },
+  };
+}
+
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.entries(value as Record<string, unknown>)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, item]) => `${JSON.stringify(key)}:${stableJson(item)}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+}
+
+function gangWakeContract(taskId: string) {
+  return {
+    repository: "gemquota/muse",
+    queuePath: `gang-queue/${taskId}.json`,
+    idempotencyKey: `muse:gemquota/muse:${taskId}`,
+    githubDispatch: {
+      event_type: "muse_work_queued",
+      client_payload: { task_id: taskId },
+    },
+    wakePayload: {
+      type: "muse.task.queued",
+      task_id: taskId,
+      source: "github",
+      repository: "gemquota/muse",
+      event: "repository_dispatch",
+      // Replaced by the GitHub Actions run id in the workflow. The producer
+      // boundary must not invent a run id or claim dispatch happened.
+      run_id: "<github-run-id>",
+    },
   };
 }
 
@@ -202,7 +307,7 @@ const CARD_INSTRUCTIONS = [
 ].join("\n");
 
 const WORK_INSTRUCTIONS = [
-  `TRACK YOUR WORK in this thread: call reportWork with {"nodeId":<thread node id>,"workKey":"<stable slug>","title":"<task>","status":"queued|working|blocked|done|failed|cancelled","detail":"<current step>","priority":"low|normal|high|urgent","progress":0-100,"dueAt":"<ISO date or null>","parentKey":"<parent workKey or null>","tags":["..."],"evidence":"<verified result, changed Space slug/path, links, build/test/deploy output>"}. Use a parent task plus stable child workKeys for multi-stage projects, and update the same keys rather than creating duplicates. Report progress at meaningful transitions, record blockers immediately, and finish every started item with done/failed/blocked/cancelled. Never claim done without concrete evidence; dispatch and timeout are not completion.`,
+  `TRACK YOUR WORK in this thread: call reportWork with {"nodeId":<thread node id>,"workKey":"<stable slug>","taskId":"<stable wake task id if any>","title":"<task>","status":"queued|working|blocked|done|failed|cancelled","detail":"<current step>","priority":"low|normal|high|urgent","progress":0-100,"dueAt":"<ISO date or null>","parentKey":"<parent workKey or null>","tags":["..."],"evidence":"<executor result evidence>","executorStatus":"not_started|running|succeeded|blocked|failed|unknown","verificationStatus":"unverified|pending|verified|failed","verificationEvidence":"<independent check: fresh read/test/screenshot/output proving the requested outcome>"}. Use a parent task plus stable child workKeys for multi-stage projects, and update the same keys rather than creating duplicates. Report progress at meaningful transitions and record blockers immediately. Executor success is not completion: report status "working", progress at most 99, executorStatus "succeeded", verificationStatus "pending" until independently verified. Only report status "done" with verificationStatus "verified" and non-empty verificationEvidence; dispatch, acceptance and timeout are not completion.`,
 ].join("\n");
 
 function cardSummary(kind: string, payloadRaw: string): string {
@@ -235,6 +340,16 @@ async function upsertWork(
     detail?: string;
     source?: string;
     externalKey?: string;
+    taskId?: string | null;
+    instructions?: string;
+    context?: Record<string, unknown>;
+    constraints?: Record<string, unknown>;
+    reportingIdentity?: string;
+    dispatchStatus?: schema.DispatchStatus;
+    dispatchPayload?: Record<string, unknown>;
+    executorStatus?: schema.ExecutorStatus;
+    verificationStatus?: schema.VerificationStatus;
+    verificationEvidence?: string;
     priority?: "low" | "normal" | "high" | "urgent";
     progress?: number;
     dueAt?: string | null;
@@ -265,6 +380,16 @@ async function upsertWork(
           ...(args.parentKey !== undefined ? { parentKey: args.parentKey } : {}),
           ...(args.tags !== undefined ? { tags: JSON.stringify({ items: args.tags.slice(0, 20).map(t => t.slice(0, 40)) }) } : {}),
           ...(args.evidence !== undefined ? { evidence: args.evidence } : {}),
+          ...(args.taskId !== undefined ? { taskId: args.taskId } : {}),
+          ...(args.instructions !== undefined ? { instructions: args.instructions } : {}),
+          ...(args.context !== undefined ? { contextJson: JSON.stringify(args.context) } : {}),
+          ...(args.constraints !== undefined ? { constraintsJson: JSON.stringify(args.constraints) } : {}),
+          ...(args.reportingIdentity !== undefined ? { reportingIdentity: args.reportingIdentity } : {}),
+          ...(args.dispatchStatus !== undefined ? { dispatchStatus: args.dispatchStatus } : {}),
+          ...(args.dispatchPayload !== undefined ? { dispatchPayloadJson: JSON.stringify(args.dispatchPayload) } : {}),
+          ...(args.executorStatus !== undefined ? { executorStatus: args.executorStatus } : {}),
+          ...(args.verificationStatus !== undefined ? { verificationStatus: args.verificationStatus } : {}),
+          ...(args.verificationEvidence !== undefined ? { verificationEvidence: args.verificationEvidence } : {}),
           ...(args.status === "working" && !existing.startedAt ? { startedAt: now.toISOString() } : {}),
           ...(args.status === "done" || args.status === "failed" || args.status === "denied" || args.status === "cancelled" ? { completedAt: now.toISOString(), progress: args.status === "done" ? 100 : existing.progress } : {}),
           ...(["queued", "working", "blocked", "accepted"].includes(args.status) ? { completedAt: null } : {}),
@@ -284,6 +409,16 @@ async function upsertWork(
       detail: args.detail ?? "",
       source: args.source ?? "agent",
       externalKey: args.externalKey ?? null,
+      taskId: args.taskId ?? null,
+      instructions: args.instructions ?? "",
+      contextJson: JSON.stringify(args.context ?? {}),
+      constraintsJson: JSON.stringify(args.constraints ?? {}),
+      reportingIdentity: args.reportingIdentity ?? "",
+      dispatchStatus: args.dispatchStatus ?? "not_required",
+      dispatchPayloadJson: JSON.stringify(args.dispatchPayload ?? {}),
+      executorStatus: args.executorStatus ?? "not_started",
+      verificationStatus: args.verificationStatus ?? "unverified",
+      verificationEvidence: args.verificationEvidence ?? "",
       priority: args.priority ?? "normal",
       progress: Math.max(0, Math.min(100, Math.round(args.progress ?? (args.status === "done" ? 100 : 0)))),
       dueAt: args.dueAt ?? null,
@@ -4184,6 +4319,12 @@ export const Actions = {
         detail: "Gang received the handoff request. Waiting for verified main-chat posting evidence.",
         source: "handoff",
         externalKey: workKey,
+        instructions: args.text,
+        context: { destination: "muse-main-chat", nodeId: args.nodeId ?? null },
+        constraints: { exactText: true, userVisiblePostRequired: true },
+        reportingIdentity: "gang",
+        executorStatus: "running",
+        verificationStatus: "pending",
         priority: "high",
         progress: 10,
         tags: ["main-chat", "handoff"],
@@ -4211,6 +4352,8 @@ export const Actions = {
           detail: `Gang could not start the handoff task: ${result.error}`,
           source: "handoff",
           externalKey: workKey,
+          executorStatus: "failed",
+          verificationStatus: "unverified",
           progress: 0,
           evidence: result.error,
         });
@@ -4224,7 +4367,7 @@ export const Actions = {
 
   reportMainChatHandoff: defineAction({
     description:
-      "Gang callback for handoffToMainChat. Marks posted only with actual delivery evidence; blocked means no supported posting route was available. This updates the tracked task but does not itself post to main chat.",
+      "Gang callback for handoffToMainChat. Posted records executor success with delivery evidence and leaves independent verification pending; it is not marked done solely on the executor report. Blocked means no supported posting route was available.",
     request: z.object({
       workKey: z.string().trim().min(1).max(200),
       state: z.enum(["posted", "blocked", "failed"]),
@@ -4241,25 +4384,266 @@ export const Actions = {
       await upsertWork(ctx, {
         nodeId: existing.nodeId,
         title: existing.title,
-        status: args.state === "posted" ? "done" : args.state,
-        detail: args.evidence,
+        status: args.state === "posted" ? "working" : args.state,
+        detail: args.state === "posted"
+          ? `${args.evidence} Independent verification pending.`
+          : args.evidence,
         source: "handoff",
         externalKey: args.workKey,
         priority: existing.priority as "low" | "normal" | "high" | "urgent",
-        progress: args.state === "posted" ? 100 : args.state === "blocked" ? existing.progress : 0,
+        progress: args.state === "posted" ? 99 : args.state === "blocked" ? existing.progress : 0,
         evidence: args.evidence,
+        executorStatus: args.state === "posted" ? "succeeded" : args.state,
+        verificationStatus: args.state === "posted" ? "pending" : "unverified",
       });
       ctx.invalidateQueries();
       return { ok: true };
     },
   }),
 
+  queueGangTask: defineAction({
+    description:
+      "Producer boundary for event-driven Gang work: creates the authoritative queued Muse task record with full instructions/context/constraints/reporting identity and returns the exact gang-queue document, GitHub repository_dispatch payload, receiver wake payload and idempotency key. The Space server has no GitHub secret/connector here, so dispatchStatus stays pending and this action does not claim GitHub or Gang received anything.",
+    request: z.object({
+      taskId: z.string().trim().regex(TASK_ID_PATTERN).optional(),
+      workKey: z.string().trim().min(1).max(200).optional(),
+      nodeId: z.number().int().optional(),
+      title: z.string().trim().min(1).max(200),
+      instructions: z.string().trim().min(1).max(100000),
+      context: z.record(z.string(), z.unknown()).default({}),
+      constraints: z.record(z.string(), z.unknown()).default({}),
+      reportingIdentity: z.string().trim().min(1).max(200).default("gang"),
+      priority: z.enum(["low", "normal", "high", "urgent"]).default("normal"),
+      progress: z.number().min(0).max(100).default(0),
+      dueAt: z.string().max(60).nullable().optional(),
+      parentKey: z.string().trim().max(200).nullable().optional(),
+      tags: z.array(z.string().trim().min(1).max(40)).max(20).default(["gang-wake"]),
+      idempotent: z.boolean().default(false),
+      timeoutSeconds: z.number().int().min(1).max(86400).default(3600),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      duplicate: z.boolean(),
+      dispatchStatus: z.enum(schema.DISPATCH_STATUSES),
+      work: workOut,
+      taskDocument: z.record(z.string(), z.unknown()),
+      queuePath: z.string(),
+      idempotencyKey: z.string(),
+      githubDispatch: z.object({
+        event_type: z.string(),
+        client_payload: z.object({ task_id: z.string() }),
+      }),
+      wakePayload: z.object({
+        type: z.string(),
+        task_id: z.string(),
+        source: z.string(),
+        repository: z.string(),
+        event: z.string(),
+        run_id: z.string(),
+      }),
+    }),
+    async handler(ctx, args) {
+      requireAgentAuthority(ctx);
+      const db = ctx.db<typeof schema>();
+      const taskId = args.taskId ?? `gang-${randomUUID()}`;
+      const workKey = args.workKey ?? `wake:${taskId}`;
+      const constraints = {
+        ...args.constraints,
+        idempotent: args.idempotent,
+        timeoutSeconds: args.timeoutSeconds,
+      };
+      if (stableJson(args.context).length > 100000) {
+        throw new Error("Task context is too large (max 100000 JSON characters).");
+      }
+      if (stableJson(constraints).length > 100000) {
+        throw new Error("Task constraints are too large (max 100000 JSON characters).");
+      }
+      const [byTask] = await db.select().from(schema.workItems)
+        .where(eq(schema.workItems.taskId, taskId)).limit(1);
+      const [byKey] = await db.select().from(schema.workItems)
+        .where(eq(schema.workItems.externalKey, workKey)).limit(1);
+      if (byTask && byKey && byTask.id !== byKey.id) {
+        throw new Error("taskId and workKey already identify different work items.");
+      }
+      const existing = byTask ?? byKey;
+      if (existing?.instructions) {
+        if (
+          existing.taskId !== taskId ||
+          existing.externalKey !== workKey ||
+          existing.title !== args.title ||
+          existing.instructions !== args.instructions ||
+          stableJson(parseJsonObject(existing.contextJson)) !== stableJson(args.context) ||
+          stableJson(parseJsonObject(existing.constraintsJson)) !== stableJson(constraints) ||
+          existing.reportingIdentity !== args.reportingIdentity
+        ) {
+          throw new Error("A different authoritative task already uses this taskId/workKey; refusing to overwrite it.");
+        }
+        const contract = gangWakeContract(taskId);
+        return {
+          ok: true,
+          duplicate: true,
+          dispatchStatus: existing.dispatchStatus,
+          work: toWork(existing),
+          taskDocument: gangTaskDocument(existing),
+          ...contract,
+        };
+      }
+      const contract = gangWakeContract(taskId);
+      const dispatchPayload = {
+        ...contract,
+        dispatchStatus: "pending",
+        note: "Producer boundary only: GitHub dispatch/queue publication has not been sent by this Space action.",
+      };
+      const id = await upsertWork(ctx, {
+        nodeId: args.nodeId ?? null,
+        title: args.title,
+        status: "queued",
+        detail: "Queued in Muse; GitHub dispatch pending. Wake has not been sent and Gang has not started.",
+        source: "gang-wake",
+        externalKey: workKey,
+        taskId,
+        instructions: args.instructions,
+        context: args.context,
+        constraints,
+        reportingIdentity: args.reportingIdentity,
+        dispatchStatus: "pending",
+        dispatchPayload,
+        executorStatus: "not_started",
+        verificationStatus: "unverified",
+        verificationEvidence: "",
+        priority: args.priority,
+        progress: Math.min(99, args.progress),
+        dueAt: args.dueAt,
+        parentKey: args.parentKey,
+        tags: args.tags,
+        evidence: "",
+      });
+      const [row] = await db.select().from(schema.workItems)
+        .where(eq(schema.workItems.id, id)).limit(1);
+      if (!row) throw new Error("Queued Gang task could not be read back.");
+      ctx.invalidateQueries();
+      return {
+        ok: true,
+        duplicate: false,
+        dispatchStatus: row.dispatchStatus,
+        work: toWork(row),
+        taskDocument: gangTaskDocument(row),
+        ...contract,
+      };
+    },
+  }),
+
+  getWorkItemByKey: defineAction({
+    description:
+      "Returns the authoritative Muse work item and receiver task document by workKey, externalKey, or taskId. This is the retrieval contract for Gang after a wake signal; the wake payload itself carries no instructions.",
+    request: z.object({
+      workKey: z.string().trim().min(1).max(200).optional(),
+      externalKey: z.string().trim().min(1).max(200).optional(),
+      taskId: z.string().trim().regex(TASK_ID_PATTERN).optional(),
+    }),
+    response: z.object({
+      found: z.boolean(),
+      work: workOut.nullable(),
+      taskDocument: z.record(z.string(), z.unknown()).nullable(),
+    }),
+    async handler(ctx, args) {
+      const key = args.workKey ?? args.externalKey;
+      if (!key && !args.taskId) {
+        throw new Error("Pass workKey, externalKey, or taskId.");
+      }
+      const db = ctx.db<typeof schema>();
+      let row: typeof schema.workItems.$inferSelect | undefined;
+      if (args.taskId) {
+        [row] = await db.select().from(schema.workItems)
+          .where(eq(schema.workItems.taskId, args.taskId)).limit(1);
+      }
+      if (!row && key) {
+        [row] = await db.select().from(schema.workItems)
+          .where(eq(schema.workItems.externalKey, key)).limit(1);
+      }
+      if (row && args.taskId && row.taskId && row.taskId !== args.taskId) {
+        throw new Error("workKey/externalKey and taskId identify different tasks.");
+      }
+      return {
+        found: Boolean(row),
+        work: row ? toWork(row) : null,
+        taskDocument: row ? gangTaskDocument(row) : null,
+      };
+    },
+  }),
+
+  reportGangTaskDispatch: defineAction({
+    description:
+      "Producer callback recording whether the GitHub dispatch/queue publication for a queued Gang task was actually sent or failed. Sent means only that the wake transport was dispatched; it does not mean Gang accepted, started, or completed the task.",
+    request: z.object({
+      taskId: z.string().trim().regex(TASK_ID_PATTERN).optional(),
+      workKey: z.string().trim().min(1).max(200).optional(),
+      dispatchStatus: z.enum(["pending", "sent", "failed"]),
+      runId: z.string().trim().min(1).max(64).optional(),
+      detail: z.string().max(4000).default(""),
+      evidence: z.string().max(4000).optional(),
+    }),
+    response: z.object({ ok: z.boolean(), work: workOut }),
+    async handler(ctx, args) {
+      if (!args.taskId && !args.workKey) throw new Error("Pass taskId or workKey.");
+      const db = ctx.db<typeof schema>();
+      let existing: typeof schema.workItems.$inferSelect | undefined;
+      if (args.taskId) {
+        [existing] = await db.select().from(schema.workItems)
+          .where(eq(schema.workItems.taskId, args.taskId)).limit(1);
+      }
+      if (!existing && args.workKey) {
+        [existing] = await db.select().from(schema.workItems)
+          .where(eq(schema.workItems.externalKey, args.workKey)).limit(1);
+      }
+      if (!existing || existing.source !== "gang-wake" || !existing.taskId) {
+        throw new Error("Unknown Gang wake task.");
+      }
+      if (args.workKey && existing.externalKey !== args.workKey) {
+        throw new Error("taskId and workKey identify different tasks.");
+      }
+      const contract = gangWakeContract(existing.taskId);
+      const dispatchPayload = {
+        ...parseJsonObject(existing.dispatchPayloadJson),
+        ...contract,
+        dispatchStatus: args.dispatchStatus,
+        ...(args.runId ? { runId: args.runId } : {}),
+        ...(args.evidence ? { dispatchEvidence: args.evidence } : {}),
+      };
+      const detail = args.detail || (
+        args.dispatchStatus === "sent"
+          ? "GitHub wake dispatch sent; Gang acceptance/execution not yet reported."
+          : args.dispatchStatus === "failed"
+            ? "GitHub wake dispatch failed; Gang was not woken by this attempt."
+            : "Queued in Muse; GitHub dispatch pending. Wake has not been sent and Gang has not started."
+      );
+      await upsertWork(ctx, {
+        nodeId: existing.nodeId,
+        title: existing.title,
+        status: existing.status === "queued" || existing.status === "blocked" ? "queued" : existing.status,
+        detail,
+        source: existing.source,
+        externalKey: existing.externalKey ?? undefined,
+        taskId: existing.taskId,
+        dispatchStatus: args.dispatchStatus,
+        dispatchPayload,
+        evidence: args.evidence,
+      });
+      const [row] = await db.select().from(schema.workItems)
+        .where(eq(schema.workItems.id, existing.id)).limit(1);
+      if (!row) throw new Error("Gang task could not be read back after dispatch report.");
+      ctx.invalidateQueries();
+      return { ok: true, work: toWork(row) };
+    },
+  }),
+
   reportWork: defineAction({
     description:
-      "Agent callback tracking work in a chat thread: upserts a work item by stable workKey with lifecycle status, priority, progress, due date, parent task key, tags and verified completion evidence. The thread's work tracker and Home show it live.",
+      "Agent callback tracking work by stable workKey/taskId. Progress, blocked and failed reports preserve the authoritative task contract. Executor success is distinct from completion: status done is accepted only with verificationStatus verified and non-empty verificationEvidence; otherwise a done report is recorded as working at most 99% with verification pending.",
     request: z.object({
       nodeId: z.number().int().optional(),
       workKey: z.string().trim().min(1).max(200),
+      taskId: z.string().trim().regex(TASK_ID_PATTERN).optional(),
       title: z.string().trim().min(1).max(200),
       status: z.enum(schema.WORK_STATUSES),
       detail: z.string().max(4000).default(""),
@@ -4270,25 +4654,99 @@ export const Actions = {
       parentKey: z.string().trim().max(200).nullable().optional(),
       tags: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
       evidence: z.string().max(4000).optional(),
+      executorStatus: z.enum(schema.EXECUTOR_STATUSES).optional(),
+      verificationStatus: z.enum(schema.VERIFICATION_STATUSES).optional(),
+      verificationEvidence: z.string().max(4000).optional(),
+      dispatchStatus: z.enum(schema.DISPATCH_STATUSES).optional(),
     }),
-    response: z.object({ id: z.number() }),
+    response: z.object({
+      id: z.number(),
+      status: z.enum(schema.WORK_STATUSES),
+      workKey: z.string(),
+      taskId: z.string().nullable(),
+      executorStatus: z.enum(schema.EXECUTOR_STATUSES),
+      verificationStatus: z.enum(schema.VERIFICATION_STATUSES),
+      dispatchStatus: z.enum(schema.DISPATCH_STATUSES),
+    }),
     async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [byKey] = await db.select().from(schema.workItems)
+        .where(eq(schema.workItems.externalKey, args.workKey)).limit(1);
+      let existing = byKey;
+      if (args.taskId) {
+        const [byTask] = await db.select().from(schema.workItems)
+          .where(eq(schema.workItems.taskId, args.taskId)).limit(1);
+        if (byTask && byKey && byTask.id !== byKey.id) {
+          throw new Error("workKey and taskId identify different work items.");
+        }
+        existing = byTask ?? byKey;
+        if (existing?.taskId && existing.taskId !== args.taskId) {
+          throw new Error("workKey already identifies a different taskId.");
+        }
+      }
+      const verificationEvidence = (args.verificationEvidence ?? existing?.verificationEvidence ?? "").trim();
+      const requestedVerification = args.verificationStatus ?? existing?.verificationStatus ?? "unverified";
+      const verifiedDone =
+        args.status === "done" &&
+        requestedVerification === "verified" &&
+        verificationEvidence.length > 0;
+      const unverifiedDone = args.status === "done" && !verifiedDone;
+      const status: schema.WorkStatus = unverifiedDone ? "working" : args.status;
+      const executorStatus: schema.ExecutorStatus =
+        args.executorStatus ??
+        (args.status === "done"
+          ? "succeeded"
+          : args.status === "working"
+            ? "running"
+            : args.status === "blocked"
+              ? "blocked"
+              : args.status === "failed"
+                ? "failed"
+                : existing?.executorStatus ?? "not_started");
+      const verificationStatus: schema.VerificationStatus = verifiedDone
+        ? "verified"
+        : unverifiedDone || executorStatus === "succeeded"
+          ? requestedVerification === "failed" ? "failed" : "pending"
+          : requestedVerification;
+      const progress = verifiedDone
+        ? 100
+        : status === "working"
+          ? Math.min(99, args.progress ?? existing?.progress ?? 0)
+          : args.progress;
+      const detail = unverifiedDone
+        ? `${args.detail || "Executor reported success."} Completion not accepted yet: independent verification evidence is required.`
+        : args.detail;
       const id = await upsertWork(ctx, {
-        nodeId: args.nodeId ?? null,
-        title: args.title,
-        status: args.status,
-        detail: args.detail,
-        source: args.source,
+        nodeId: args.nodeId ?? existing?.nodeId ?? null,
+        title: existing?.instructions ? existing.title : args.title,
+        status,
+        detail,
+        source: existing?.source ?? args.source,
         externalKey: args.workKey,
+        taskId: args.taskId ?? existing?.taskId ?? null,
         priority: args.priority,
-        progress: args.progress,
+        progress,
         dueAt: args.dueAt,
         parentKey: args.parentKey,
         tags: args.tags,
         evidence: args.evidence,
+        executorStatus,
+        verificationStatus,
+        verificationEvidence: args.verificationEvidence,
+        dispatchStatus: args.dispatchStatus,
       });
+      const [row] = await db.select().from(schema.workItems)
+        .where(eq(schema.workItems.id, id)).limit(1);
       ctx.invalidateQueries();
-      return { id };
+      return {
+        id,
+        status: row?.status ?? status,
+        workKey: args.workKey,
+        taskId: row?.taskId ?? args.taskId ?? null,
+        executorStatus: row?.executorStatus ?? executorStatus,
+        verificationStatus: row?.verificationStatus ?? verificationStatus,
+        dispatchStatus: row?.dispatchStatus ?? args.dispatchStatus ?? "not_required",
+      };
     },
   }),
 

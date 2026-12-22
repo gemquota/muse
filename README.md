@@ -20,10 +20,16 @@ this repo.
   to publish the exact composer instruction in the real Muse main chat,
   with agent-reported posted/blocked/failed evidence rather than optimistic dispatch state.
 - **Task management** — hierarchical parent/child work items with stable
-  keys, lifecycle state, priority, progress, due date, tags, timestamps and
-  completion evidence. Gang reports progress through reportWork; users can
-  raise priority or cancel a tracked item. Cancelling a tracker row does not
-  claim to terminate an already-running external agent process.
+  task/work/external keys, full authoritative instructions, structured
+  context/constraints, reporting identity, dispatch/executor/verification
+  state, lifecycle state, priority, progress, due date, tags, timestamps and
+  evidence. `queueGangTask` creates the authoritative queued record and
+  returns the exact queue document/GitHub dispatch/receiver wake contract;
+  `getWorkItemByKey` retrieves it by workKey/externalKey/taskId. Gang reports
+  through reportWork. Executor success is not completion: `done` requires
+  `verificationStatus: "verified"` plus independent verification evidence.
+  Users can raise priority or cancel a tracked item. Cancelling a tracker row
+  does not claim to terminate an already-running external agent process.
 - **Two-way chat sync** — synced threads mirror real Muse chats; peer
   threads message other Muses/people on the owner's Muse network.
 - **Spaces / Goals / Connectors / Library / Ideas / Feed** — grid/list
@@ -51,8 +57,12 @@ this repo.
   `tiles.tsx`, `tree.tsx`, `files.tsx`, `markdown.tsx`, `shared.tsx`)
 - `server/src/actions.ts` — declared actions (getState, saveSync,
   importHistory, sendMessage, launchSpace, handoffToMainChat,
-  reportMainChatHandoff, reportWork, manageWorkItem, peer sync,
+  reportMainChatHandoff, queueGangTask, getWorkItemByKey,
+  reportGangTaskDispatch, reportWork, manageWorkItem, peer sync,
   folders/nodes CRUD…)
+- `gang-wake-receiver/` — separately reviewable authenticated/idempotent
+  Python wake receiver, tests, deployment templates and hook bridge. It is
+  not deployed by virtue of being in this repo.
 - `server/src/schema.ts` + `drizzle/` — SQLite schema and migrations
 - `server/src/catalog.ts` — built-in seed catalog (space/connector names
   and descriptions as of 2026-12-22; replaced by agent sync)
@@ -78,10 +88,31 @@ The repository includes an event-only wake relay:
   `client_payload: { "task_id": "<stable-task-id>" }`. The producer needs a
   GitHub token with permission to dispatch repository events.
 
-This workflow is only the wake-up transport. It does not implement a Gang
-listener, create the task in Muse, or claim that Gang has executed it. A
-successful HTTP response means only that the wake endpoint accepted the
-signal. The heartbeat polling fallback is intentionally not included.
+The receiver component in `gang-wake-receiver/` implements the Gang-side
+listener: bearer authentication, repository allowlist, exact payload and
+idempotency validation, durable SQLite queued/accepted/running/blocked/
+failed/completed states, task retrieval, atomic claim, leases, report outbox
+and Muse `reportWork` payload generation. Its local integration test covers
+producer payload → receiver accept/dedupe → retrieval → claim → progress →
+executor success pending verification → verified completion. That is local
+contract verification, not live end-to-end verification.
+
+Producer boundary: `queueGangTask` is authoritative for the task record and
+generates `gang-queue/<task_id>.json`, the GitHub `repository_dispatch`
+payload, the receiver wake payload and
+`Idempotency-Key: muse:gemquota/muse:<task_id>`. The Space server has no
+GitHub secret/connector in this design, so it records
+`dispatchStatus: "pending"` and does not pretend dispatch was sent. An
+authorized external producer must publish the queue document or send the
+dispatch, then call `reportGangTaskDispatch`. Dispatch sent, wake accepted,
+executor succeeded and independently verified completion are distinct states.
+
+Deployment blockers remain: approved public HTTPS ingress/host, real
+`GANG_WAKE_URL`/`GANG_WAKE_TOKEN` secrets, receiver process supervision,
+hook creation/enablement after dry-run, live Space deployment of this source,
+and a harmless live round trip. A successful HTTP response means only that
+the wake endpoint accepted the signal. The heartbeat polling fallback is
+intentionally not included.
 
 ## Getting Gang to act (including from the main chat)
 
@@ -139,6 +170,10 @@ the workspace model.
   cancellation primitive. Parent/child links are stable work keys, not a
   transactional dependency scheduler. Due dates and priorities are metadata
   until a scheduler/agent policy consumes them.
+- Verification is a contract gate, not magical independence: reportWork and
+  the receiver refuse `done`/`completed` without verified status plus
+  separate verification evidence, but the evidence still has to describe a
+  real fresh check by the reporting worker/operator.
 - Build/typecheck verification must run inside the Muse Space host because
   this repository references platform-local SDK/dependency archives. A
   successful public GitHub commit is not a successful platform build.

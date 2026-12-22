@@ -1,0 +1,7 @@
+state/
+gang-queue/
+__pycache__/
+*.pyc
+.env
+*.pem
+*.key

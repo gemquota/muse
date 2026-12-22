@@ -43,6 +43,13 @@
       "when": 1797969298040,
       "tag": "0006_handoffs_and_task_management",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1797969298041,
+      "tag": "0007_authoritative_gang_tasks",
+      "breakpoints": true
     }
   ]
 }

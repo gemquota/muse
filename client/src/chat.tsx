@@ -1413,7 +1413,19 @@ function WorkTracker({
           {w.parentKey && <span>↳ {w.parentKey}</span>}
           {w.dueAt && <span>due {w.dueAt}</span>}
           {w.tags.length > 0 && <span>{w.tags.join(" · ")}</span>}
+          {w.taskId && <span>task {w.taskId}</span>}
+          {w.externalKey && <span>key {w.externalKey}</span>}
+          {w.dispatchStatus !== "not_required" && (
+            <span>dispatch {w.dispatchStatus}</span>
+          )}
+          <span>executor {w.executorStatus}</span>
+          <span>verification {w.verificationStatus}</span>
         </span>
+        {w.dispatchStatus === "pending" && (
+          <span className="mt-1 block text-[11px] text-[var(--dim)]">
+            Queued in Muse — GitHub wake dispatch has not been sent yet.
+          </span>
+        )}
         {(w.progress > 0 || w.status === "working") && (
           <span className="mt-1 block h-1 overflow-hidden rounded-full bg-[var(--raised)]">
             <span className="block h-full rounded-full bg-[var(--accent)]" style={{ width: `${w.progress}%` }} />
@@ -1421,6 +1433,11 @@ function WorkTracker({
         )}
         {w.evidence && w.evidence !== w.detail && (
           <span className="mt-1 block whitespace-pre-wrap text-[11px] text-[var(--dim)]">Evidence: {w.evidence}</span>
+        )}
+        {w.verificationEvidence && (
+          <span className="mt-1 block whitespace-pre-wrap text-[11px] text-[var(--dim)]">
+            Verification: {w.verificationEvidence}
+          </span>
         )}
       </span>
       <span className="flex shrink-0 flex-col items-end gap-1">
