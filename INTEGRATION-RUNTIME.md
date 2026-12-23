@@ -65,8 +65,25 @@ worker or scheduled poller is included.
 These producers currently write the source row and outbox event sequentially
 inside one action. The existing host adapter's transaction semantics have not
 been verified, so this branch does **not** claim atomic transactional-outbox
-behaviour. The next reliability slice is to move both writes into one proven
-database transaction and test rollback on source-write failure.
+behaviour.
+
+The current compensating recovery path is:
+- `queueGangTask` retries re-enqueue `work.queued` for an identical
+  existing task, using the same idempotency key.
+- `reconcileGangOutbox` is an authorized, repeatable recovery action for
+  recent producer-created Gang tasks. A worker/orchestrator can call it before
+  claiming events; duplicate inserts are suppressed by the unique idempotency
+  index.
+- `reportWork` retries rewrite the current work snapshot and enqueue its
+  update event using a stable key derived from the row update timestamp.
+
+This closes the silent-loss hole on a retried request and provides a bounded
+reconciliation path, but it is **not equivalent to an atomic transaction**.
+A source write can still be visible before its event, and an unretried failed
+request remains dependent on the recovery sweep. The Muse host's actual
+transaction/batch support must be verified before claiming stronger semantics.
+The SQLite test demonstrates that source + outbox rollback works in SQLite;
+it does not prove that the Space SDK exposes or uses that transaction boundary.
 
 ## Not implemented yet
 
