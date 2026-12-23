@@ -441,6 +441,20 @@ async function enqueueIntegrationEvent(
   }).onConflictDoNothing();
 }
 
+function containsSensitiveField(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(containsSensitiveField);
+  if (!value || typeof value !== "object") return false;
+  return Object.entries(value as Record<string, unknown>).some(([key, nested]) => {
+    const normalized = key.replace(/[^a-z0-9]/gi, "").toLowerCase();
+    const sensitive = new Set([
+      "token", "accesstoken", "refreshtoken", "password", "secret",
+      "clientsecret", "otp", "onetimecode", "cardnumber", "cvv",
+      "apikey", "authorization", "cookie", "sessioncookie",
+    ]);
+    return sensitive.has(normalized) || containsSensitiveField(nested);
+  });
+}
+
 function stableJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
   if (value && typeof value === "object") {
@@ -5889,7 +5903,7 @@ export const Actions = {
       requireAgentAuthority(ctx);
       const payloadJson = stableJson(args.payload);
       if (payloadJson.length > 64_000) throw new Error("Inbound event payload exceeds 64000 characters.");
-      if (/(access.?token|refresh.?token|password|secret|otp|one.?time.?code|card.?number|cvv)/i.test(payloadJson)) {
+      if (containsSensitiveField(args.payload)) {
         throw new Error("Inbound event contains a prohibited credential or payment-data field.");
       }
       const db = ctx.db<typeof schema>();
