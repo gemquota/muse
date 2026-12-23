@@ -1340,6 +1340,50 @@ async function upsertExternal(
   return "updated";
 }
 
+// Versioned connector metadata refresh. This adds capability direction and
+// risk metadata without changing a user's live connection status, folders,
+// pins, archives or edited descriptions. Status is only changed by an
+// inventory callback that actually checked the account.
+async function ensureConnectorCatalog(ctx: Ctx) {
+  const meta = await getMeta(ctx);
+  if (meta.get("connector_catalog_v2") === "1") return;
+  for (const connector of CONNECTOR_CATALOG) {
+    const inbound = connector.directions.includes("inbound")
+      ? connector.capabilities.filter((cap) =>
+          /^(search|read|watch|list|free-busy|lookup|receive|monitor|compare|track)/.test(cap),
+        )
+      : [];
+    const outbound = connector.directions.includes("outbound")
+      ? connector.capabilities.filter((cap) =>
+          /^(draft|send|reply|forward|create|update|edit|publish|purchase|cancel|book|share|append|commit|review|merge|deploy|promote|rollback|refund|charge|schedule|moderate|approve|submit|control)/.test(cap),
+        )
+      : [];
+    const body = [
+      connector.blurb,
+      `Inbound: ${inbound.length ? inbound.join(", ") : "not catalogued"}.`,
+      `Outbound: ${outbound.length ? outbound.join(", ") : "not catalogued"}.`,
+      `Availability: ${connector.availability.replaceAll("-", " ")}; verify in the live account.`,
+      `Risk class: ${connector.risk.replaceAll("-", " ")}.`,
+    ].join("\\n");
+    await upsertExternal(ctx, "connector", connector.key, {
+      title: connector.name,
+      body,
+      metaPatch: {
+        catalogVersion: 2,
+        directions: connector.directions,
+        capabilities: connector.capabilities,
+        availability: connector.availability,
+        risk: connector.risk,
+        statusSource: connector.statusSource,
+        ...(connector.statusSource === "reported-at-build"
+          ? { statusAsOf: "2026-12-22" }
+          : {}),
+      },
+    });
+  }
+  await setMeta(ctx, { connector_catalog_v2: "1" });
+}
+
 // ---- Files snapshot (read-only v1, idea 226 phase 2) ---------------------
 //
 // The Space runtime is isolated from the VM, so Files is an agent-pushed
@@ -2541,6 +2585,10 @@ export const Actions = {
           z.object({
             key: z.string().min(1).max(120),
             status: z.string().max(40),
+            directions: z.array(z.enum(["inbound", "outbound"])).max(2).optional(),
+            capabilities: z.array(z.string().trim().min(1).max(80)).max(50).optional(),
+            scopeSummary: z.string().max(1000).optional(),
+            verificationNote: z.string().max(1000).optional(),
           }),
         )
         .max(200)
@@ -2663,7 +2711,19 @@ export const Actions = {
         tally(
           await upsertExternal(ctx, "connector", c.key, {
             title: known?.name ?? c.key,
+            body: known?.blurb,
             status: c.status,
+            metaPatch: {
+              ...(c.directions ? { directions: c.directions } : {}),
+              ...(c.capabilities ? { capabilities: c.capabilities } : {}),
+              ...(c.scopeSummary ? { scopeSummary: c.scopeSummary } : {}),
+              ...(c.verificationNote ? { verificationNote: c.verificationNote } : {}),
+              statusSource: "agent-inventory",
+              statusAsOf: new Date().toISOString().slice(0, 10),
+              ...(c.status === "connected" || c.status === "not-connected"
+                ? { lastVerifiedAt: new Date().toISOString() }
+                : {}),
+            },
           }),
         );
         const [row] = await db
