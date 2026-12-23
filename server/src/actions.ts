@@ -19,7 +19,7 @@ import {
   type ActionsModule,
   type Ctx,
 } from "@hatch/space-sdk";
-import { and, asc, desc, eq, inArray, like } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, like, or } from "drizzle-orm";
 import { contracts } from "@space/privileged";
 import * as schema from "./schema";
 import { CATALOG_AS_OF, CONNECTOR_CATALOG, SPACE_CATALOG } from "./catalog";
@@ -255,6 +255,24 @@ function requireAgentAuthority(ctx: Ctx) {
   }
 }
 
+function authorizedAgentIdentity(ctx: Ctx): string {
+  const viewer = ctx.viewer;
+  if (!viewer) return "unknown";
+  if (viewer.isOwner) return "owner";
+  const museId = viewer.source === "peer"
+    ? viewer.museId
+    : viewer.source === "local"
+      ? viewer.onBehalfOf?.museId
+      : undefined;
+  return museId ? `muse:${museId}` : "authorized-agent";
+}
+
+function requireOwnerAuthority(ctx: Ctx) {
+  if (!ctx.viewer?.isOwner) {
+    throw new Error("Only the Space owner can approve, reject or verify connector operations.");
+  }
+}
+
 const folderOut = z.object({
   id: z.number(),
   parentId: z.number().nullable(),
@@ -407,6 +425,59 @@ function gangTaskDocument(row: typeof schema.workItems.$inferSelect) {
       verification_status: work.verificationStatus,
     },
   };
+}
+
+async function enqueueIntegrationEvent(
+  ctx: Ctx,
+  args: {
+    eventType: string;
+    aggregateType: string;
+    aggregateId: string;
+    idempotencyKey: string;
+    payload: Record<string, unknown>;
+    correlationId?: string;
+  },
+): Promise<void> {
+  const payloadJson = stableJson(args.payload);
+  if (payloadJson.length > 64_000) {
+    throw new Error("Integration event payload exceeds 64000 characters.");
+  }
+  const db = ctx.db<typeof schema>();
+  await db.insert(schema.integrationOutbox).values({
+    eventId: crypto.randomUUID(),
+    eventType: args.eventType,
+    schemaVersion: "1",
+    aggregateType: args.aggregateType,
+    aggregateId: args.aggregateId,
+    correlationId: args.correlationId ?? "",
+    idempotencyKey: args.idempotencyKey,
+    payloadJson,
+    state: "pending",
+    attempts: 0,
+    maxAttempts: 8,
+    lastError: "",
+  }).onConflictDoNothing();
+}
+
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+const SENSITIVE_FIELD_NAMES = new Set([
+  "token", "accesstoken", "refreshtoken", "bearertoken", "password",
+  "secret", "clientsecret", "secretkey", "privatekey", "otp",
+  "onetimecode", "cardnumber", "cvv", "apikey", "authorization",
+  "cookie", "sessioncookie", "secure1psid", "credential", "credentials",
+]);
+
+function containsSensitiveField(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(containsSensitiveField);
+  if (!value || typeof value !== "object") return false;
+  return Object.entries(value as Record<string, unknown>).some(([key, nested]) => {
+    const normalized = key.replace(/[^a-z0-9]/gi, "").toLowerCase();
+    return SENSITIVE_FIELD_NAMES.has(normalized) || containsSensitiveField(nested);
+  });
 }
 
 function stableJson(value: unknown): string {
@@ -5362,6 +5433,13 @@ export const Actions = {
       const [row] = await db.select().from(schema.workItems)
         .where(eq(schema.workItems.id, id)).limit(1);
       if (!row) throw new Error("Queued Gang task could not be read back.");
+      await enqueueIntegrationEvent(ctx, {
+        eventType: "work.queued",
+        aggregateType: "work_item",
+        aggregateId: String(row.id),
+        idempotencyKey: `work:${taskId}:queued`,
+        payload: { workId: row.id, workKey, taskId, status: row.status, dispatchStatus: row.dispatchStatus },
+      });
       ctx.invalidateQueries();
       return {
         ok: true,
@@ -5578,6 +5656,24 @@ export const Actions = {
       });
       const [row] = await db.select().from(schema.workItems)
         .where(eq(schema.workItems.id, id)).limit(1);
+      if (row) {
+        await enqueueIntegrationEvent(ctx, {
+          eventType: "work.updated",
+          aggregateType: "work_item",
+          aggregateId: String(row.id),
+          idempotencyKey: `work:${args.workKey}:updated:${row.updatedAt.getTime()}`,
+          payload: {
+            workId: row.id,
+            workKey: args.workKey,
+            taskId: row.taskId ?? null,
+            status: row.status,
+            executorStatus: row.executorStatus,
+            verificationStatus: row.verificationStatus,
+            dispatchStatus: row.dispatchStatus,
+            progress: row.progress,
+          },
+        });
+      }
       ctx.invalidateQueries();
       return {
         id,
@@ -5669,6 +5765,586 @@ export const Actions = {
       await db.delete(schema.workItems).where(eq(schema.workItems.id, args.id));
       ctx.invalidateQueries();
       return { ok: true };
+    },
+  }),
+
+  // Pull-based outbox worker contract. This is not an automatic background
+  // process: an authorized worker must poll this action and deliver through
+  // a real adapter, then report the provider receipt here.
+  claimIntegrationOutbox: defineAction({
+    description: "Claims due outbound integration events with bounded leases. Returns minimized event envelopes; it does not itself send them.",
+    request: z.object({
+      limit: z.number().int().min(1).max(25).default(10),
+      leaseSeconds: z.number().int().min(15).max(900).default(120),
+    }),
+    response: z.object({
+      events: z.array(z.object({
+        eventId: z.string(),
+        eventType: z.string(),
+        schemaVersion: z.string(),
+        aggregateType: z.string(),
+        aggregateId: z.string(),
+        correlationId: z.string(),
+        idempotencyKey: z.string(),
+        payload: z.record(z.string(), z.unknown()),
+        attempts: z.number(),
+        maxAttempts: z.number(),
+        leaseToken: z.string(),
+        leaseExpiresAt: z.string(),
+      })),
+    }),
+    async handler(ctx, args) {
+      requireAgentAuthority(ctx);
+      const db = ctx.db<typeof schema>();
+      const now = new Date();
+      await db.update(schema.integrationOutbox).set({ state: "dead_letter", leaseToken: null, leaseExpiresAt: null, lastError: "retry limit exceeded" }).where(and(
+        gte(schema.integrationOutbox.attempts, schema.integrationOutbox.maxAttempts),
+        or(
+          and(eq(schema.integrationOutbox.state, "pending"), or(isNull(schema.integrationOutbox.nextAttemptAt), lte(schema.integrationOutbox.nextAttemptAt, now))),
+          and(eq(schema.integrationOutbox.state, "processing"), lte(schema.integrationOutbox.leaseExpiresAt, now)),
+        ),
+      ));
+      const candidates = await db.select().from(schema.integrationOutbox)
+        .where(and(lt(schema.integrationOutbox.attempts, schema.integrationOutbox.maxAttempts), or(
+          and(
+            eq(schema.integrationOutbox.state, "pending"),
+            or(isNull(schema.integrationOutbox.nextAttemptAt), lte(schema.integrationOutbox.nextAttemptAt, now)),
+          ),
+          and(
+            eq(schema.integrationOutbox.state, "processing"),
+            lte(schema.integrationOutbox.leaseExpiresAt, now),
+          ),
+        )))
+        .orderBy(asc(schema.integrationOutbox.createdAt), asc(schema.integrationOutbox.id))
+        .limit(args.limit);
+      const events = [];
+      for (const candidate of candidates) {
+        const leaseToken = crypto.randomUUID();
+        const leaseExpiresAt = new Date(now.getTime() + args.leaseSeconds * 1000);
+        const claimed = await db.update(schema.integrationOutbox).set({
+          state: "processing",
+          attempts: candidate.attempts + 1,
+          leaseToken,
+          leaseExpiresAt,
+        }).where(and(
+          eq(schema.integrationOutbox.id, candidate.id),
+          lt(schema.integrationOutbox.attempts, schema.integrationOutbox.maxAttempts),
+          or(
+            and(
+              eq(schema.integrationOutbox.state, "pending"),
+              or(isNull(schema.integrationOutbox.nextAttemptAt), lte(schema.integrationOutbox.nextAttemptAt, now)),
+            ),
+            and(
+              eq(schema.integrationOutbox.state, "processing"),
+              lte(schema.integrationOutbox.leaseExpiresAt, now),
+            ),
+          ),
+        )).returning();
+        const row = claimed[0];
+        if (!row) continue;
+        events.push({
+          eventId: row.eventId,
+          eventType: row.eventType,
+          schemaVersion: row.schemaVersion,
+          aggregateType: row.aggregateType,
+          aggregateId: row.aggregateId,
+          correlationId: row.correlationId,
+          idempotencyKey: row.idempotencyKey,
+          payload: parseJsonObject(row.payloadJson),
+          attempts: row.attempts,
+          maxAttempts: row.maxAttempts,
+          leaseToken,
+          leaseExpiresAt: leaseExpiresAt.toISOString(),
+        });
+      }
+      return { events };
+    },
+  }),
+
+  completeIntegrationDelivery: defineAction({
+    description: "Records an outbound adapter result against the exact active lease. Retries use bounded exponential backoff; expired leases can be reclaimed.",
+    request: z.object({
+      eventId: z.string().min(1).max(200),
+      leaseToken: z.string().min(1).max(200),
+      outcome: z.enum(["delivered", "retry", "permanent_failure"]),
+      error: z.string().max(2000).default(""),
+    }),
+    response: z.object({ ok: z.boolean(), state: z.enum(schema.INTEGRATION_OUTBOX_STATES) }),
+    async handler(ctx, args) {
+      requireAgentAuthority(ctx);
+      const db = ctx.db<typeof schema>();
+      const [row] = await db.select().from(schema.integrationOutbox)
+        .where(eq(schema.integrationOutbox.eventId, args.eventId)).limit(1);
+      if (!row) throw new Error("Integration event not found.");
+      if (row.state !== "processing" || row.leaseToken !== args.leaseToken || !row.leaseExpiresAt || row.leaseExpiresAt.getTime() <= Date.now()) {
+        throw new Error("Lease is no longer active; stale delivery receipts are rejected.");
+      }
+      const now = new Date();
+      let state: schema.IntegrationOutboxState;
+      let nextAttemptAt: Date | null = null;
+      let deliveredAt: Date | null = null;
+      if (args.outcome === "delivered") {
+        state = "delivered";
+        deliveredAt = now;
+      } else if (args.outcome === "permanent_failure" || row.attempts >= row.maxAttempts) {
+        state = "dead_letter";
+      } else {
+        state = "pending";
+        const delayMs = Math.min(60 * 60 * 1000, 1000 * 2 ** Math.min(row.attempts, 12));
+        nextAttemptAt = new Date(now.getTime() + delayMs);
+      }
+      const updated = await db.update(schema.integrationOutbox).set({
+        state,
+        nextAttemptAt,
+        deliveredAt,
+        leaseToken: null,
+        leaseExpiresAt: null,
+        lastError: args.outcome === "delivered" ? "" : args.error || args.outcome,
+      }).where(and(
+        eq(schema.integrationOutbox.id, row.id),
+        eq(schema.integrationOutbox.state, "processing"),
+        eq(schema.integrationOutbox.leaseToken, args.leaseToken),
+        gt(schema.integrationOutbox.leaseExpiresAt, now),
+      )).returning({ id: schema.integrationOutbox.id });
+      if (!updated.length) throw new Error("Lease changed while recording delivery receipt.");
+      return { ok: true, state };
+    },
+  }),
+
+  // Ingress is intentionally an authenticated internal action, not a public
+  // webhook. A provider-facing adapter must verify its signature/secret and
+  // replay window before forwarding a normalized, minimized envelope here.
+  ingestIntegrationEvent: defineAction({
+    description: "Stores a normalized inbound provider event once. Only trusted, authorized ingress adapters may call this; this action is not a public webhook endpoint.",
+    request: z.object({
+      source: z.string().trim().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/),
+      providerEventId: z.string().trim().min(1).max(200),
+      eventType: z.string().trim().min(1).max(160),
+      schemaVersion: z.string().trim().min(1).max(32).default("1"),
+      payload: z.record(z.string(), z.unknown()),
+    }),
+    response: z.object({ id: z.number(), duplicate: z.boolean(), state: z.enum(["received", "processing", "processed", "rejected"]) }),
+    async handler(ctx, args) {
+      requireAgentAuthority(ctx);
+      if (!args.accountRef.trim() || !args.destination.trim() || !args.permissionScope.trim()) {
+        throw new Error("Connector operation proposals require an explicit account reference, destination and permission scope.");
+      }
+      const payloadJson = stableJson(args.payload);
+      if (payloadJson.length > 64_000) throw new Error("Inbound event payload exceeds 64000 characters.");
+      if (containsSensitiveField(args.payload)) {
+        throw new Error("Inbound event contains a prohibited credential or payment-data field.");
+      }
+      const db = ctx.db<typeof schema>();
+      const inserted = await db.insert(schema.integrationInbox).values({
+        source: args.source,
+        providerEventId: args.providerEventId,
+        eventType: args.eventType,
+        schemaVersion: args.schemaVersion,
+        payloadJson,
+        state: "received",
+        attempts: 0,
+        maxAttempts: 8,
+        error: "",
+      }).onConflictDoNothing().returning({ id: schema.integrationInbox.id });
+      const [row] = await db.select().from(schema.integrationInbox).where(and(
+        eq(schema.integrationInbox.source, args.source),
+        eq(schema.integrationInbox.providerEventId, args.providerEventId),
+      )).limit(1);
+      if (!row) throw new Error("Inbound event could not be persisted.");
+      if (!inserted.length && (row.eventType !== args.eventType || row.schemaVersion !== args.schemaVersion || row.payloadJson !== payloadJson)) {
+        throw new Error("Provider event ID was reused with a different event body; refusing silent overwrite.");
+      }
+      return { id: row.id, duplicate: inserted.length === 0, state: row.state };
+    },
+  }),
+
+  claimIntegrationInbox: defineAction({
+    description: "Claims normalized inbound events for an authorized consumer with bounded leases. Event payloads remain untrusted data.",
+    request: z.object({ limit: z.number().int().min(1).max(25).default(10), leaseSeconds: z.number().int().min(15).max(900).default(120) }),
+    response: z.object({ events: z.array(z.object({
+      id: z.number(), source: z.string(), providerEventId: z.string(), eventType: z.string(),
+      schemaVersion: z.string(), payload: z.record(z.string(), z.unknown()), attempts: z.number(),
+      leaseToken: z.string(), leaseExpiresAt: z.string(),
+    })) }),
+    async handler(ctx, args) {
+      requireAgentAuthority(ctx);
+      const db = ctx.db<typeof schema>();
+      const now = new Date();
+      await db.update(schema.integrationInbox).set({ state: "rejected", processedAt: now, leaseToken: null, leaseExpiresAt: null, error: "retry limit exceeded" }).where(and(
+        gte(schema.integrationInbox.attempts, schema.integrationInbox.maxAttempts),
+        or(
+          and(eq(schema.integrationInbox.state, "received"), or(isNull(schema.integrationInbox.nextAttemptAt), lte(schema.integrationInbox.nextAttemptAt, now))),
+          and(eq(schema.integrationInbox.state, "processing"), lte(schema.integrationInbox.leaseExpiresAt, now)),
+        ),
+      ));
+      const candidates = await db.select().from(schema.integrationInbox).where(and(
+        lt(schema.integrationInbox.attempts, schema.integrationInbox.maxAttempts),
+        or(
+          and(eq(schema.integrationInbox.state, "received"), or(isNull(schema.integrationInbox.nextAttemptAt), lte(schema.integrationInbox.nextAttemptAt, now))),
+          and(eq(schema.integrationInbox.state, "processing"), lte(schema.integrationInbox.leaseExpiresAt, now)),
+        ),
+      )).orderBy(asc(schema.integrationInbox.receivedAt), asc(schema.integrationInbox.id)).limit(args.limit);
+      const events = [];
+      for (const candidate of candidates) {
+        const leaseToken = crypto.randomUUID();
+        const leaseExpiresAt = new Date(now.getTime() + args.leaseSeconds * 1000);
+        const claimed = await db.update(schema.integrationInbox).set({
+          state: "processing", attempts: candidate.attempts + 1, leaseToken, leaseExpiresAt,
+        }).where(and(
+          eq(schema.integrationInbox.id, candidate.id),
+          lt(schema.integrationInbox.attempts, schema.integrationInbox.maxAttempts),
+          or(
+            and(eq(schema.integrationInbox.state, "received"), or(isNull(schema.integrationInbox.nextAttemptAt), lte(schema.integrationInbox.nextAttemptAt, now))),
+            and(eq(schema.integrationInbox.state, "processing"), lte(schema.integrationInbox.leaseExpiresAt, now)),
+          ),
+        )).returning();
+        const row = claimed[0];
+        if (!row) continue;
+        events.push({
+          id: row.id, source: row.source, providerEventId: row.providerEventId, eventType: row.eventType,
+          schemaVersion: row.schemaVersion, payload: parseJsonObject(row.payloadJson), attempts: row.attempts,
+          leaseToken, leaseExpiresAt: leaseExpiresAt.toISOString(),
+        });
+      }
+      return { events };
+    },
+  }),
+
+  completeIntegrationInbox: defineAction({
+    description: "Acknowledges or rejects an inbound event against its active lease. Retry returns it to the received queue; stale leases cannot complete it.",
+    request: z.object({
+      id: z.number().int(), leaseToken: z.string().min(1).max(200),
+      outcome: z.enum(["processed", "retry", "rejected"]), error: z.string().max(2000).default(""),
+    }),
+    response: z.object({ ok: z.boolean(), state: z.enum(["received", "processing", "processed", "rejected"]) }),
+    async handler(ctx, args) {
+      requireAgentAuthority(ctx);
+      const db = ctx.db<typeof schema>();
+      const [row] = await db.select().from(schema.integrationInbox).where(eq(schema.integrationInbox.id, args.id)).limit(1);
+      if (!row || row.state !== "processing" || row.leaseToken !== args.leaseToken || !row.leaseExpiresAt || row.leaseExpiresAt.getTime() <= Date.now()) {
+        throw new Error("Inbound event lease is missing, expired or superseded.");
+      }
+      const retryExhausted = args.outcome === "retry" && row.attempts >= row.maxAttempts;
+      const state = args.outcome === "retry" ? (retryExhausted ? "rejected" : "received") : args.outcome;
+      const retryDelayMs = Math.min(60 * 60 * 1000, 1000 * 2 ** Math.min(row.attempts, 12));
+      const updated = await db.update(schema.integrationInbox).set({
+        state, processedAt: args.outcome === "processed" || args.outcome === "rejected" || retryExhausted ? new Date() : null,
+        nextAttemptAt: args.outcome === "retry" && !retryExhausted ? new Date(Date.now() + retryDelayMs) : null,
+        leaseToken: null, leaseExpiresAt: null, error: args.outcome === "processed" ? "" : retryExhausted ? "retry limit exceeded" : args.error || args.outcome,
+      }).where(and(
+        eq(schema.integrationInbox.id, row.id), eq(schema.integrationInbox.state, "processing"),
+        eq(schema.integrationInbox.leaseToken, args.leaseToken),
+        gt(schema.integrationInbox.leaseExpiresAt, new Date()),
+      )).returning({ id: schema.integrationInbox.id });
+      if (!updated.length) throw new Error("Inbound lease changed while acknowledging event.");
+      return { ok: true, state };
+    },
+  }),
+
+  prepareConnectorOperation: defineAction({
+    description: "Creates an immutable outbound connector operation proposal. It cannot execute until the owner approves the full operation-envelope digest.",
+    request: z.object({
+      operationKey: z.string().trim().min(1).max(200),
+      connectorKey: z.string().trim().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/),
+      operation: z.string().trim().min(1).max(120),
+      accountRef: z.string().trim().min(1).max(200),
+      destination: z.string().trim().min(1).max(500),
+      permissionScope: z.string().trim().min(1).max(160),
+      risk: z.enum(["low", "medium", "high", "critical"]),
+      payload: z.record(z.string(), z.unknown()),
+    }),
+    response: z.object({ id: z.number(), status: z.enum(schema.CONNECTOR_OPERATION_STATES), payloadSha256: z.string(), approvalDigest: z.string(), duplicate: z.boolean(), expiresAt: z.string() }),
+    async handler(ctx, args) {
+      requireAgentAuthority(ctx);
+      const payloadJson = stableJson(args.payload);
+      if (payloadJson.length > 32_000) throw new Error("Connector operation payload exceeds 32000 characters.");
+      if (/(access.?token|refresh.?token|password|secret|otp|one.?time.?code|card.?number|cvv)/i.test(payloadJson)) {
+        throw new Error("Connector operation payload contains prohibited credentials or payment data.");
+      }
+      const payloadSha256 = await sha256Hex(payloadJson);
+      const approvalDigest = await sha256Hex(stableJson({ connectorKey: args.connectorKey, operation: args.operation, accountRef: args.accountRef, destination: args.destination, permissionScope: args.permissionScope, risk: args.risk, payloadSha256 }));
+      const db = ctx.db<typeof schema>();
+      const [existing] = await db.select().from(schema.connectorOperations)
+        .where(eq(schema.connectorOperations.operationKey, args.operationKey)).limit(1);
+      if (existing) {
+        if (existing.payloadSha256 !== payloadSha256 || existing.connectorKey !== args.connectorKey || existing.operation !== args.operation ||
+            existing.accountRef !== args.accountRef || existing.destination !== args.destination || existing.permissionScope !== args.permissionScope || existing.risk !== args.risk) {
+          throw new Error("Operation key already exists with a different connector, destination or payload.");
+        }
+        return { id: existing.id, status: existing.status, payloadSha256: existing.payloadSha256, approvalDigest: existing.approvalDigest, duplicate: true, expiresAt: existing.expiresAt.toISOString() };
+      }
+      const now = new Date();
+      const expiresAt = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+      const inserted = await db.insert(schema.connectorOperations).values({
+        operationKey: args.operationKey,
+        connectorKey: args.connectorKey,
+        operation: args.operation,
+        accountRef: args.accountRef,
+        destination: args.destination,
+        permissionScope: args.permissionScope,
+        risk: args.risk,
+        payloadJson,
+        payloadSha256,
+        approvalDigest,
+        status: "prepared",
+        attempts: 0,
+        maxAttempts: 5,
+        expiresAt,
+        receiptJson: "{}",
+        outcomeEvidence: "",
+      }).onConflictDoNothing().returning({ id: schema.connectorOperations.id });
+      const [row] = await db.select().from(schema.connectorOperations)
+        .where(eq(schema.connectorOperations.operationKey, args.operationKey)).limit(1);
+      if (!row) throw new Error("Connector operation proposal could not be persisted.");
+      if (!inserted.length && (row.payloadSha256 !== payloadSha256 || row.approvalDigest !== approvalDigest || row.connectorKey !== args.connectorKey ||
+          row.operation !== args.operation || row.accountRef !== args.accountRef ||
+          row.destination !== args.destination || row.permissionScope !== args.permissionScope || row.risk !== args.risk)) {
+        throw new Error("Operation key raced with different operation details; refusing overwrite.");
+      }
+      return { id: row.id, status: row.status, payloadSha256: row.payloadSha256, approvalDigest: row.approvalDigest, duplicate: inserted.length === 0, expiresAt: row.expiresAt.toISOString() };
+    },
+  }),
+
+  listConnectorOperations: defineAction({
+    description: "Lists recent connector operation proposals and their exact payloads for owner review. It does not approve or execute them.",
+    request: z.object({ status: z.enum(schema.CONNECTOR_OPERATION_STATES).optional(), limit: z.number().int().min(1).max(100).default(30) }),
+    response: z.object({ operations: z.array(z.object({
+      id: z.number(), operationKey: z.string(), connectorKey: z.string(), operation: z.string(),
+      accountRef: z.string(), destination: z.string(), permissionScope: z.string(), risk: z.enum(["low", "medium", "high", "critical"]),
+      payload: z.record(z.string(), z.unknown()), payloadSha256: z.string(), approvalDigest: z.string(),
+      status: z.enum(schema.CONNECTOR_OPERATION_STATES), approvedAt: z.string().nullable(), approvedDigest: z.string().nullable(),
+      attempts: z.number(), maxAttempts: z.number(), nextAttemptAt: z.string().nullable(), executorIdentity: z.string(), dispatchedAt: z.string().nullable(),
+      receipt: z.record(z.string(), z.unknown()), outcomeEvidence: z.string(), expiresAt: z.string(),
+    })) }),
+    async handler(ctx, args) {
+      requireOwnerAuthority(ctx);
+      const db = ctx.db<typeof schema>();
+      const rows = await db.select().from(schema.connectorOperations)
+        .where(args.status ? eq(schema.connectorOperations.status, args.status) : undefined)
+        .orderBy(desc(schema.connectorOperations.createdAt), desc(schema.connectorOperations.id))
+        .limit(args.limit);
+      return { operations: rows.map((row) => ({
+        id: row.id, operationKey: row.operationKey, connectorKey: row.connectorKey, operation: row.operation,
+        accountRef: row.accountRef, destination: row.destination, permissionScope: row.permissionScope, risk: row.risk,
+        payload: parseJsonObject(row.payloadJson), payloadSha256: row.payloadSha256, approvalDigest: row.approvalDigest, status: row.status,
+        approvedAt: row.approvedAt?.toISOString() ?? null, approvedDigest: row.approvedDigest, attempts: row.attempts,
+        maxAttempts: row.maxAttempts, nextAttemptAt: row.nextAttemptAt?.toISOString() ?? null,
+        executorIdentity: row.executorIdentity, dispatchedAt: row.dispatchedAt?.toISOString() ?? null,
+        receipt: parseJsonObject(row.receiptJson), outcomeEvidence: row.outcomeEvidence, expiresAt: row.expiresAt.toISOString(),
+      })) };
+    },
+  }),
+
+  approveConnectorOperation: defineAction({
+    description: "Owner approval for one prepared connector operation, bound to the full operation-envelope digest shown in the review UI.",
+    request: z.object({ id: z.number().int(), approvalDigest: z.string().regex(/^[a-f0-9]{64}$/) }),
+    response: z.object({ ok: z.boolean(), status: z.enum(schema.CONNECTOR_OPERATION_STATES), approvalDigest: z.string() }),
+    async handler(ctx, args) {
+      requireOwnerAuthority(ctx);
+      const db = ctx.db<typeof schema>();
+      const [row] = await db.select().from(schema.connectorOperations).where(eq(schema.connectorOperations.id, args.id)).limit(1);
+      if (!row) throw new Error("Connector operation proposal not found.");
+      if (row.status !== "prepared" && row.status !== "approved") throw new Error("Only a prepared operation can be approved.");
+      if (row.expiresAt.getTime() <= Date.now()) throw new Error("Connector operation proposal has expired.");
+      const actualPayloadHash = await sha256Hex(stableJson(parseJsonObject(row.payloadJson)));
+      const actualDigest = await sha256Hex(stableJson({ connectorKey: row.connectorKey, operation: row.operation, accountRef: row.accountRef, destination: row.destination, permissionScope: row.permissionScope, risk: row.risk, payloadSha256: actualPayloadHash }));
+      if (actualPayloadHash !== row.payloadSha256 || actualDigest !== row.approvalDigest || args.approvalDigest !== actualDigest ||
+          (row.status === "approved" && row.approvedDigest !== actualDigest)) {
+        throw new Error("Payload changed or approval digest does not match; refusing approval.");
+      }
+      if (row.status === "prepared") {
+        const now = new Date();
+        const updated = await db.update(schema.connectorOperations).set({
+          status: "approved", approvedDigest: actualDigest, approvedAt: now,
+          approvedBy: "owner", updatedAt: now,
+        }).where(and(
+          eq(schema.connectorOperations.id, row.id),
+          eq(schema.connectorOperations.status, "prepared"),
+          eq(schema.connectorOperations.approvalDigest, actualDigest),
+        )).returning({ id: schema.connectorOperations.id });
+        if (!updated.length) throw new Error("Operation changed while approval was being recorded.");
+      }
+      // Safe to retry: the outbox idempotency key makes the wake hint unique.
+      await enqueueIntegrationEvent(ctx, {
+        eventType: "connector.operation.approved",
+        aggregateType: "connector_operation",
+        aggregateId: String(row.id),
+        idempotencyKey: `connector-operation:${row.operationKey}:approved`,
+        payload: { operationId: row.id, connectorKey: row.connectorKey, operation: row.operation, approvalDigest: actualDigest },
+      });
+      return { ok: true, status: "approved", approvalDigest: actualDigest };
+    },
+  }),
+
+  rejectConnectorOperation: defineAction({
+    description: "Owner rejection or revocation of an operation that has not started executing.",
+    request: z.object({ id: z.number().int(), reason: z.string().trim().min(1).max(1000) }),
+    response: z.object({ ok: z.boolean(), status: z.enum(schema.CONNECTOR_OPERATION_STATES) }),
+    async handler(ctx, args) {
+      requireOwnerAuthority(ctx);
+      const db = ctx.db<typeof schema>();
+      const updated = await db.update(schema.connectorOperations).set({
+        status: "rejected", outcomeEvidence: args.reason, updatedAt: new Date(),
+      }).where(and(
+        eq(schema.connectorOperations.id, args.id),
+        inArray(schema.connectorOperations.status, ["prepared", "approved"]),
+      )).returning({ id: schema.connectorOperations.id });
+      if (!updated.length) throw new Error("Operation not found or execution has already started.");
+      return { ok: true, status: "rejected" };
+    },
+  }),
+
+  claimConnectorOperations: defineAction({
+    description: "Claims owner-approved connector operations for a provider adapter. Rechecks the full approved operation digest before returning the exact payload.",
+    request: z.object({
+      limit: z.number().int().min(1).max(10).default(3),
+      leaseSeconds: z.number().int().min(15).max(900).default(120),
+    }),
+    response: z.object({ operations: z.array(z.object({
+      id: z.number(), operationKey: z.string(), connectorKey: z.string(), operation: z.string(),
+      accountRef: z.string(), destination: z.string(), permissionScope: z.string(), risk: z.enum(["low", "medium", "high", "critical"]),
+      payload: z.record(z.string(), z.unknown()), payloadSha256: z.string(), approvalDigest: z.string(),
+      leaseToken: z.string(), leaseExpiresAt: z.string(), attempt: z.number(),
+    })) }),
+    async handler(ctx, args) {
+      requireAgentAuthority(ctx);
+      const db = ctx.db<typeof schema>();
+      const now = new Date();
+      await db.update(schema.connectorOperations).set({
+        status: "outcome_unknown", leaseToken: null, leaseExpiresAt: null,
+        outcomeEvidence: "Execution lease and operation expired; provider outcome requires manual reconciliation.",
+        updatedAt: now,
+      }).where(and(
+        eq(schema.connectorOperations.status, "processing"),
+        lte(schema.connectorOperations.expiresAt, now),
+        lte(schema.connectorOperations.leaseExpiresAt, now),
+      ));
+      await db.update(schema.connectorOperations).set({
+        status: "outcome_unknown", leaseToken: null, leaseExpiresAt: null,
+        outcomeEvidence: "Execution lease expired after maximum attempts; provider outcome requires manual reconciliation.",
+        updatedAt: now,
+      }).where(and(
+        eq(schema.connectorOperations.status, "processing"),
+        gte(schema.connectorOperations.attempts, schema.connectorOperations.maxAttempts),
+        lte(schema.connectorOperations.leaseExpiresAt, now),
+      ));
+      await db.update(schema.connectorOperations).set({
+        status: "cancelled", outcomeEvidence: "Approval expired before execution.", updatedAt: now,
+      }).where(and(
+        eq(schema.connectorOperations.status, "approved"),
+        lte(schema.connectorOperations.expiresAt, now),
+      ));
+      const candidates = await db.select().from(schema.connectorOperations).where(or(
+        and(eq(schema.connectorOperations.status, "approved"), or(isNull(schema.connectorOperations.nextAttemptAt), lte(schema.connectorOperations.nextAttemptAt, now))),
+        and(eq(schema.connectorOperations.status, "processing"), lte(schema.connectorOperations.leaseExpiresAt, now)),
+      )).orderBy(asc(schema.connectorOperations.createdAt), asc(schema.connectorOperations.id)).limit(args.limit);
+      const operations = [];
+      for (const candidate of candidates) {
+        if (candidate.attempts >= candidate.maxAttempts) continue;
+        const currentHash = await sha256Hex(stableJson(parseJsonObject(candidate.payloadJson)));
+        const currentDigest = await sha256Hex(stableJson({ connectorKey: candidate.connectorKey, operation: candidate.operation, accountRef: candidate.accountRef, destination: candidate.destination, permissionScope: candidate.permissionScope, risk: candidate.risk, payloadSha256: currentHash }));
+        if (currentHash !== candidate.payloadSha256 || currentDigest !== candidate.approvalDigest || candidate.approvedDigest !== candidate.approvalDigest) {
+          await db.update(schema.connectorOperations).set({
+            status: "rejected", leaseToken: null, leaseExpiresAt: null,
+            outcomeEvidence: "Approved payload digest mismatch; execution blocked.", updatedAt: now,
+          }).where(eq(schema.connectorOperations.id, candidate.id));
+          continue;
+        }
+        const leaseToken = crypto.randomUUID();
+        const leaseExpiresAt = new Date(now.getTime() + args.leaseSeconds * 1000);
+        const claimed = await db.update(schema.connectorOperations).set({
+          status: "processing", attempts: candidate.attempts + 1, leaseToken, leaseExpiresAt,
+          executorIdentity: authorizedAgentIdentity(ctx), dispatchedAt: candidate.dispatchedAt ?? now, updatedAt: now,
+        }).where(and(
+          eq(schema.connectorOperations.id, candidate.id),
+          gt(schema.connectorOperations.expiresAt, now),
+          or(
+            and(eq(schema.connectorOperations.status, "approved"), or(isNull(schema.connectorOperations.nextAttemptAt), lte(schema.connectorOperations.nextAttemptAt, now))),
+            and(eq(schema.connectorOperations.status, "processing"), lte(schema.connectorOperations.leaseExpiresAt, now)),
+          ),
+          lt(schema.connectorOperations.attempts, schema.connectorOperations.maxAttempts),
+        )).returning();
+        const row = claimed[0];
+        if (!row) continue;
+        operations.push({
+          id: row.id, operationKey: row.operationKey, connectorKey: row.connectorKey, operation: row.operation,
+          accountRef: row.accountRef, destination: row.destination, permissionScope: row.permissionScope, risk: row.risk,
+          payload: parseJsonObject(row.payloadJson), payloadSha256: row.payloadSha256, approvalDigest: row.approvalDigest,
+          leaseToken, leaseExpiresAt: leaseExpiresAt.toISOString(), attempt: row.attempts,
+        });
+      }
+      return { operations };
+    },
+  }),
+
+  completeConnectorOperation: defineAction({
+    description: "Records provider adapter execution. Success becomes verification_pending, never verified; uncertain outcomes remain explicitly uncertain.",
+    request: z.object({
+      id: z.number().int(), leaseToken: z.string().min(1).max(200),
+      outcome: z.enum(["succeeded", "failed", "unknown", "retry"]),
+      receipt: z.record(z.string(), z.unknown()).default({}),
+      evidence: z.string().max(4000).default(""),
+    }),
+    response: z.object({ ok: z.boolean(), status: z.enum(schema.CONNECTOR_OPERATION_STATES) }),
+    async handler(ctx, args) {
+      requireAgentAuthority(ctx);
+      const receiptJson = stableJson(args.receipt);
+      if (receiptJson.length > 16_000 || /(access.?token|refresh.?token|password|secret|otp|one.?time.?code|card.?number|cvv)/i.test(receiptJson)) {
+        throw new Error("Provider receipt is too large or contains prohibited credential/payment fields.");
+      }
+      const db = ctx.db<typeof schema>();
+      const [row] = await db.select().from(schema.connectorOperations).where(eq(schema.connectorOperations.id, args.id)).limit(1);
+      if (!row || row.status !== "processing" || row.leaseToken !== args.leaseToken ||
+          !row.leaseExpiresAt || row.leaseExpiresAt.getTime() <= Date.now()) {
+        throw new Error("Operation lease is missing, expired or superseded.");
+      }
+      const retryExhausted = args.outcome === "retry" && row.attempts >= row.maxAttempts;
+      const status = args.outcome === "succeeded" ? "verification_pending"
+        : args.outcome === "failed" || retryExhausted ? "failed"
+          : args.outcome === "retry" ? "approved" : "outcome_unknown";
+      const now = new Date();
+      const retryDelayMs = Math.min(60 * 60 * 1000, 1000 * 2 ** Math.min(row.attempts, 12));
+      const updated = await db.update(schema.connectorOperations).set({
+        status, receiptJson,
+        outcomeEvidence: retryExhausted ? "Retry limit exceeded: " + args.evidence : args.evidence,
+        nextAttemptAt: args.outcome === "retry" && !retryExhausted ? new Date(now.getTime() + retryDelayMs) : null,
+        leaseToken: null, leaseExpiresAt: null, updatedAt: now,
+      }).where(and(
+        eq(schema.connectorOperations.id, row.id), eq(schema.connectorOperations.status, "processing"),
+        eq(schema.connectorOperations.leaseToken, args.leaseToken), gt(schema.connectorOperations.leaseExpiresAt, new Date()),
+      )).returning({ id: schema.connectorOperations.id });
+      if (!updated.length) throw new Error("Operation lease changed while recording provider result.");
+      return { ok: true, status };
+    },
+  }),
+
+  verifyConnectorOperation: defineAction({
+    description: "Owner-only independent verification of a provider-side result. Requires a different verifier identity and concrete evidence; executor success alone never verifies.",
+    request: z.object({
+      id: z.number().int(),
+      observedAt: z.string().datetime(),
+      evidence: z.string().trim().min(20).max(4000),
+    }),
+    response: z.object({ ok: z.boolean(), status: z.enum(schema.CONNECTOR_OPERATION_STATES) }),
+    async handler(ctx, args) {
+      requireOwnerAuthority(ctx);
+      const db = ctx.db<typeof schema>();
+      const [row] = await db.select().from(schema.connectorOperations).where(eq(schema.connectorOperations.id, args.id)).limit(1);
+      if (!row || row.status !== "verification_pending") throw new Error("Only a provider-success result can be verified.");
+      if (row.executorIdentity === "owner") throw new Error("The owner cannot independently verify an operation executed under the owner identity.");
+      const observedAt = new Date(args.observedAt);
+      if (!row.dispatchedAt || observedAt.getTime() < row.dispatchedAt.getTime() || observedAt.getTime() > Date.now()) {
+        throw new Error("Verification observation must be after dispatch and not in the future.");
+      }
+      const updated = await db.update(schema.connectorOperations).set({
+        status: "verified", verifierIdentity: "owner",
+        outcomeEvidence: `Observed ${observedAt.toISOString()}: ${args.evidence}`, verifiedAt: new Date(), updatedAt: new Date(),
+      }).where(and(
+        eq(schema.connectorOperations.id, row.id),
+        eq(schema.connectorOperations.status, "verification_pending"),
+      )).returning({ id: schema.connectorOperations.id });
+      if (!updated.length) throw new Error("Operation changed during verification.");
+      return { ok: true, status: "verified" };
     },
   }),
 
