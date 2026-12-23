@@ -6093,7 +6093,7 @@ export const Actions = {
       accountRef: z.string(), destination: z.string(), risk: z.enum(["low", "medium", "high", "critical"]),
       payload: z.record(z.string(), z.unknown()), payloadSha256: z.string(),
       status: z.enum(schema.CONNECTOR_OPERATION_STATES), approvedAt: z.string().nullable(),
-      attempts: z.number(), executorIdentity: z.string(), dispatchedAt: z.string().nullable(),
+      attempts: z.number(), maxAttempts: z.number(), nextAttemptAt: z.string().nullable(), executorIdentity: z.string(), dispatchedAt: z.string().nullable(),
       receipt: z.record(z.string(), z.unknown()), outcomeEvidence: z.string(), expiresAt: z.string(),
     })) }),
     async handler(ctx, args) {
@@ -6108,6 +6108,7 @@ export const Actions = {
         accountRef: row.accountRef, destination: row.destination, risk: row.risk,
         payload: parseJsonObject(row.payloadJson), payloadSha256: row.payloadSha256, status: row.status,
         approvedAt: row.approvedAt?.toISOString() ?? null, attempts: row.attempts,
+        maxAttempts: row.maxAttempts, nextAttemptAt: row.nextAttemptAt?.toISOString() ?? null,
         executorIdentity: row.executorIdentity, dispatchedAt: row.dispatchedAt?.toISOString() ?? null,
         receipt: parseJsonObject(row.receiptJson), outcomeEvidence: row.outcomeEvidence, expiresAt: row.expiresAt.toISOString(),
       })) };
