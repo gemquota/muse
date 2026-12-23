@@ -7,6 +7,9 @@ CREATE TABLE integration_inbox (
   payload_json TEXT NOT NULL DEFAULT '{}',
   received_at INTEGER NOT NULL,
   processed_at INTEGER,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  lease_token TEXT,
+  lease_expires_at INTEGER,
   state TEXT NOT NULL DEFAULT 'received',
   error TEXT NOT NULL DEFAULT ''
 );
