@@ -6294,6 +6294,7 @@ export const Actions = {
     description: "Owner-only independent verification of a provider-side result. Requires a different verifier identity and concrete evidence; executor success alone never verifies.",
     request: z.object({
       id: z.number().int(),
+      observedAt: z.string().datetime(),
       evidence: z.string().trim().min(20).max(4000),
     }),
     response: z.object({ ok: z.boolean(), status: z.enum(schema.CONNECTOR_OPERATION_STATES) }),
@@ -6303,10 +6304,13 @@ export const Actions = {
       const [row] = await db.select().from(schema.connectorOperations).where(eq(schema.connectorOperations.id, args.id)).limit(1);
       if (!row || row.status !== "verification_pending") throw new Error("Only a provider-success result can be verified.");
       if (row.executorIdentity === "owner") throw new Error("The owner cannot independently verify an operation executed under the owner identity.");
-      if (!row.dispatchedAt || row.dispatchedAt.getTime() > Date.now()) throw new Error("No valid dispatch timestamp exists.");
+      const observedAt = new Date(args.observedAt);
+      if (!row.dispatchedAt || observedAt.getTime() < row.dispatchedAt.getTime() || observedAt.getTime() > Date.now()) {
+        throw new Error("Verification observation must be after dispatch and not in the future.");
+      }
       const updated = await db.update(schema.connectorOperations).set({
         status: "verified", verifierIdentity: "owner",
-        outcomeEvidence: args.evidence, verifiedAt: new Date(), updatedAt: new Date(),
+        outcomeEvidence: `Observed ${observedAt.toISOString()}: ${args.evidence}`, verifiedAt: new Date(), updatedAt: new Date(),
       }).where(and(
         eq(schema.connectorOperations.id, row.id),
         eq(schema.connectorOperations.status, "verification_pending"),
