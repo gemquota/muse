@@ -68,6 +68,13 @@ this repo.
   and descriptions as of 2026-12-22; replaced by agent sync)
 - `space.json` — Space manifest
 
+## Integration runtime
+
+- [Inbound/outbound event runtime](INTEGRATION-RUNTIME.md): leased inbox/outbox, retries, deduplication and the current transport boundary.
+- [Connector operation lifecycle](CONNECTOR-OPERATIONS.md): immutable operation proposals, owner approval bound to the exact payload hash, leased execution and separate verification.
+
+These are runtime contracts, not proof that a provider adapter or public webhook is connected. Provider-specific transport and UI approval remain separate implementation slices.
+
 ## Event-driven Gang wake-up
 
 The repository includes an event-only wake relay:
