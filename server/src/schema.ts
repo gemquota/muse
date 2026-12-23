@@ -384,6 +384,8 @@ export const integrationInbox = sqliteTable(
       .notNull()
       .$defaultFn(() => new Date()),
     processedAt: integer("processed_at", { mode: "timestamp_ms" }),
+    nextAttemptAt: integer("next_attempt_at", { mode: "timestamp_ms" }),
+    maxAttempts: integer("max_attempts").notNull().default(8),
     attempts: integer("attempts").notNull().default(0),
     leaseToken: text("lease_token"),
     leaseExpiresAt: integer("lease_expires_at", { mode: "timestamp_ms" }),
