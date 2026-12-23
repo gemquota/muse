@@ -431,7 +431,7 @@ function ConnectorOperationsPanel() {
               <p className="mt-1 break-all text-xs text-[var(--dim)]">
                 Account: {operation.accountRef} · Destination: {operation.destination} · Expires: {timeAgo(operation.expiresAt)}
               </p>
-              <details className="mt-2">
+              <details open className="mt-2">
                 <summary className="cursor-pointer text-xs font-semibold text-[var(--text)]">Review exact payload</summary>
                 <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-md bg-[var(--bg)] p-2 text-[11px] text-[var(--text)]">{JSON.stringify(operation.payload, null, 2)}</pre>
               </details>
