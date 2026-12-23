@@ -6208,7 +6208,7 @@ export const Actions = {
         lte(schema.connectorOperations.expiresAt, now),
       ));
       const candidates = await db.select().from(schema.connectorOperations).where(or(
-        eq(schema.connectorOperations.status, "approved"),
+        and(eq(schema.connectorOperations.status, "approved"), or(isNull(schema.connectorOperations.nextAttemptAt), lte(schema.connectorOperations.nextAttemptAt, now))),
         and(eq(schema.connectorOperations.status, "processing"), lte(schema.connectorOperations.leaseExpiresAt, now)),
       )).orderBy(asc(schema.connectorOperations.createdAt), asc(schema.connectorOperations.id)).limit(args.limit);
       const operations = [];
@@ -6229,8 +6229,9 @@ export const Actions = {
           executorIdentity: authorizedAgentIdentity(ctx), dispatchedAt: candidate.dispatchedAt ?? now, updatedAt: now,
         }).where(and(
           eq(schema.connectorOperations.id, candidate.id),
+          gt(schema.connectorOperations.expiresAt, now),
           or(
-            eq(schema.connectorOperations.status, "approved"),
+            and(eq(schema.connectorOperations.status, "approved"), or(isNull(schema.connectorOperations.nextAttemptAt), lte(schema.connectorOperations.nextAttemptAt, now))),
             and(eq(schema.connectorOperations.status, "processing"), lte(schema.connectorOperations.leaseExpiresAt, now)),
           ),
           lt(schema.connectorOperations.attempts, schema.connectorOperations.maxAttempts),
@@ -6252,7 +6253,7 @@ export const Actions = {
     description: "Records provider adapter execution. Success becomes verification_pending, never verified; uncertain outcomes remain explicitly uncertain.",
     request: z.object({
       id: z.number().int(), leaseToken: z.string().min(1).max(200),
-      outcome: z.enum(["succeeded", "failed", "unknown"]),
+      outcome: z.enum(["succeeded", "failed", "unknown", "retry"]),
       receipt: z.record(z.string(), z.unknown()).default({}),
       evidence: z.string().max(4000).default(""),
     }),
@@ -6269,10 +6270,17 @@ export const Actions = {
           !row.leaseExpiresAt || row.leaseExpiresAt.getTime() <= Date.now()) {
         throw new Error("Operation lease is missing, expired or superseded.");
       }
-      const status = args.outcome === "succeeded" ? "verification_pending" : args.outcome === "failed" ? "failed" : "outcome_unknown";
+      const retryExhausted = args.outcome === "retry" && row.attempts >= row.maxAttempts;
+      const status = args.outcome === "succeeded" ? "verification_pending"
+        : args.outcome === "failed" || retryExhausted ? "failed"
+          : args.outcome === "retry" ? "approved" : "outcome_unknown";
+      const now = new Date();
+      const retryDelayMs = Math.min(60 * 60 * 1000, 1000 * 2 ** Math.min(row.attempts, 12));
       const updated = await db.update(schema.connectorOperations).set({
-        status, receiptJson, outcomeEvidence: args.evidence,
-        leaseToken: null, leaseExpiresAt: null, updatedAt: new Date(),
+        status, receiptJson,
+        outcomeEvidence: retryExhausted ? "Retry limit exceeded: " + args.evidence : args.evidence,
+        nextAttemptAt: args.outcome === "retry" && !retryExhausted ? new Date(now.getTime() + retryDelayMs) : null,
+        leaseToken: null, leaseExpiresAt: null, updatedAt: now,
       }).where(and(
         eq(schema.connectorOperations.id, row.id), eq(schema.connectorOperations.status, "processing"),
         eq(schema.connectorOperations.leaseToken, args.leaseToken), gt(schema.connectorOperations.leaseExpiresAt, new Date()),
