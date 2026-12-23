@@ -447,7 +447,6 @@ export async function playNode(hub: Hub, node: Node): Promise<void> {
           nodeId: node.id,
           prompt:
             "Build this. If it's a Space, create it; if it's code or a task, do the work and report what you made and where.",
-          mode: "agent",
         });
         hub.openChat(r.chatId);
         hub.refresh();
@@ -458,7 +457,6 @@ export async function playNode(hub: Hub, node: Node): Promise<void> {
           nodeId: node.id,
           prompt:
             "What's the single next concrete step on this goal? Do anything you can do yourself right now, and propose the rest as a work card if it needs my call.",
-          mode: "agent",
         });
         hub.openChat(r.chatId);
         hub.refresh();
@@ -468,7 +466,6 @@ export async function playNode(hub: Hub, node: Node): Promise<void> {
         const r = await api.startChatAbout({
           nodeId: node.id,
           prompt: `Check whether the ${node.title} connector is actually connected and working, report the evidence, and update its status in the Muse hub if it has changed.`,
-          mode: "agent",
         });
         hub.openChat(r.chatId);
         hub.refresh();
@@ -482,7 +479,6 @@ export async function playNode(hub: Hub, node: Node): Promise<void> {
         const r = await api.startChatAbout({
           nodeId: node.id,
           prompt: "Summarise this library entry and tell me what's worth doing with it.",
-          mode: "agent",
         });
         hub.openChat(r.chatId);
         hub.refresh();

@@ -236,16 +236,24 @@ export const filePreviews = sqliteTable("file_previews", {
 });
 
 // Custom left-drawer items Dayne adds himself: a text label, a line
-// divider, or an empty spacer divider. They sit in the same unified
-// long-press order as the Muse entries, this Space's entries and the
-// folder tree (layout group `items:drawer`, ids `custom:<id>`).
-export const DRAWER_ITEM_KINDS = ["text", "line", "space"] as const;
+// divider, an empty spacer divider, or a shortcut to a section, node
+// (space/chat/idea/goal/library/connector/feed topic) or folder —
+// target_type/target_ref name the destination, text is the label.
+// They sit in the same unified long-press order as the Muse entries,
+// this Space's entries and the folder tree (layout group
+// `items:drawer`, ids `custom:<id>`). Built-in entries Dayne removes
+// are recorded in meta `drawer_hidden` (entry ids), so sync/reload
+// never resurrects them; re-adding or restoring clears the record.
+export const DRAWER_ITEM_KINDS = ["text", "line", "space", "shortcut"] as const;
 export type DrawerItemKind = (typeof DRAWER_ITEM_KINDS)[number];
 
 export const drawerItems = sqliteTable("drawer_items", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   kind: text("kind", { enum: DRAWER_ITEM_KINDS }).notNull(),
   text: text("text").notNull().default(""),
+  targetType: text("target_type").notNull().default(""),
+  targetRef: text("target_ref").notNull().default(""),
+  icon: text("icon").notNull().default(""),
   sort: integer("sort").notNull().default(0),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()

@@ -1,8 +1,10 @@
 // Muse hub actions.
 //
-// Recreates Muse's surfaces inside one Space: chat (fast model chat via
-// ctx.inference, or full Agent chat via ctx.agent.spawnTask with a callback
-// action), spaces registry, feed (ctx.tool.web_search per topic), ideas,
+// Recreates Muse's surfaces inside one Space: chat (always the full
+// agent via ctx.agent.spawnTask with a callback action — no fast/model
+// mode, no send-mode toggle; linked/peer threads route through the same
+// agent as the two-way delivery bridge), spaces registry, feed
+// (ctx.tool.web_search per topic), ideas,
 // goals, connectors, library, chat management — all fileable into nested
 // folders. The spaces/connectors catalogs seed once from real build-time
 // data (catalog.ts) and refresh through saveSync, which the user's own
@@ -83,6 +85,110 @@ function drawerOrderFromMeta(meta: Map<string, string>): {
     muse: parse("drawer_muse_order", DRAWER_MUSE_SECTIONS),
     space: parse("drawer_space_order", DRAWER_SPACE_SECTIONS),
   };
+}
+
+// Built-in drawer entries Dayne can remove: every section entry, the
+// two group headings, the folder-tree block and the sync footer.
+// Removed ids persist in meta `drawer_hidden`; nothing in sync or
+// seeding writes that key, so a removed entry stays removed across
+// reloads and syncs until Dayne re-adds it or restores defaults.
+const DRAWER_BUILTIN_ENTRY_IDS = [
+  ...DRAWER_MUSE_SECTIONS.map((id) => `section:${id}`),
+  ...DRAWER_SPACE_SECTIONS.map((id) => `section:${id}`),
+  "heading:in-this-space",
+  "special:all-chats",
+  "special:all-spaces",
+  "heading:folders",
+  "folders",
+  "footer",
+] as const;
+
+// Any-button shortcuts: real hub actions a sidebar button can run.
+const DRAWER_ACTION_IDS = [
+  "new-chat",
+  "new-idea",
+  "new-goal",
+  "new-library",
+  "new-feed-topic",
+  "sync-from-muse",
+  "sync-chats",
+  "disk-scan",
+  "refresh-files",
+  "refresh-feed",
+  "clear-finished-work",
+] as const;
+
+// Icon names a sidebar item may carry (client maps name -> glyph).
+const DRAWER_ICONS = [
+  "star", "zap", "bot", "home", "message", "shapes", "rss",
+  "lightbulb", "target", "plug", "book", "files", "settings",
+  "refresh", "plus", "folder", "heart", "rocket", "globe",
+  "check", "hammer", "users", "hash", "link",
+] as const;
+
+// Special folders: All Chats (only chats) and All Spaces (only
+// spaces). Membership is derived from node kind — every chat/space is
+// in, sync updates it automatically, and nothing of the wrong type
+// can be added. Per-item removal from the sidebar, manual order and
+// collapsed state persist in meta, so sync never resurrects an item
+// Dayne removed from a special folder.
+interface DrawerSpecialState {
+  collapsed: { chat: boolean; space: boolean };
+  hiddenChatIds: number[];
+  hiddenSpaceIds: number[];
+  chatOrder: number[];
+  spaceOrder: number[];
+}
+
+function drawerSpecialFromMeta(meta: Map<string, string>): DrawerSpecialState {
+  const ids = (key: string): number[] => {
+    try {
+      const raw = JSON.parse(meta.get(key) ?? "[]") as unknown;
+      return Array.isArray(raw)
+        ? [...new Set(raw.filter((x): x is number => Number.isInteger(x)))]
+        : [];
+    } catch {
+      return [];
+    }
+  };
+  let collapsed = { chat: true, space: true };
+  try {
+    const raw = JSON.parse(meta.get("drawer_special_collapsed") ?? "{}") as unknown;
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      const r = raw as Record<string, unknown>;
+      collapsed = {
+        chat: r.chat !== false,
+        space: r.space !== false,
+      };
+    }
+  } catch {
+    // Corrupt state falls back to collapsed.
+  }
+  return {
+    collapsed,
+    hiddenChatIds: ids("drawer_special_hidden_chats"),
+    hiddenSpaceIds: ids("drawer_special_hidden_spaces"),
+    chatOrder: ids("drawer_special_order_chats"),
+    spaceOrder: ids("drawer_special_order_spaces"),
+  };
+}
+
+function drawerHiddenFromMeta(meta: Map<string, string>): string[] {
+  try {
+    const raw = JSON.parse(meta.get("drawer_hidden") ?? "[]") as unknown;
+    if (!Array.isArray(raw)) return [];
+    return [
+      ...new Set(
+        raw.filter(
+          (x): x is string =>
+            typeof x === "string" &&
+            (DRAWER_BUILTIN_ENTRY_IDS as readonly string[]).includes(x),
+        ),
+      ),
+    ];
+  } catch {
+    return [];
+  }
 }
 
 // Universal long-press layout: every page module and every list/grid
@@ -917,7 +1023,7 @@ async function applyChatLink(
     await db.insert(schema.messages).values({
       nodeId: existing.id,
       role: "system",
-      body: `Merged the local hub thread “${thread.title}” into this linked chat (“${linkedTitle}”) — its messages moved here, nothing was lost. Two-way sync runs on this thread: “Send to Muse” delivers into the real chat, replies import on sync.`,
+      body: `Merged the local hub thread “${thread.title}” into this linked chat (“${linkedTitle}”) — its messages moved here, nothing was lost. Two-way sync runs on this thread: your agent delivers messages into the real chat, replies import on sync.`,
     });
     await upsertWork(ctx, {
       nodeId: existing.id,
@@ -952,7 +1058,7 @@ async function applyChatLink(
   await db.insert(schema.messages).values({
     nodeId: thread.id,
     role: "system",
-    body: `Linked to the real Muse chat “${linkedTitle}” — two-way sync is on. “Send to Muse” mode delivers into that chat and imports the reply; Fast/Agent stay in this hub. Messages already here were not sent anywhere.`,
+    body: `Linked to the real Muse chat “${linkedTitle}” — two-way sync is on. Messages you send here go to your agent, who delivers them into that chat and imports the reply. Messages already here were not sent anywhere.`,
   });
   await upsertWork(ctx, {
     nodeId: thread.id,
@@ -1406,11 +1512,22 @@ export const Actions = {
         space: z.array(z.string()),
       }),
       layoutOrders: z.record(z.string(), z.array(z.string())),
+      drawerHidden: z.array(z.string()),
+      drawerSpecial: z.object({
+        collapsed: z.object({ chat: z.boolean(), space: z.boolean() }),
+        hiddenChatIds: z.array(z.number()),
+        hiddenSpaceIds: z.array(z.number()),
+        chatOrder: z.array(z.number()),
+        spaceOrder: z.array(z.number()),
+      }),
       drawerItems: z.array(
         z.object({
           id: z.number(),
           kind: z.enum(schema.DRAWER_ITEM_KINDS),
           text: z.string(),
+          targetType: z.string(),
+          targetRef: z.string(),
+          icon: z.string(),
           sort: z.number(),
         }),
       ),
@@ -1501,11 +1618,16 @@ export const Actions = {
         })),
         workItems: workRows.map(toWork),
         drawerOrder: drawerOrderFromMeta(meta),
+        drawerHidden: drawerHiddenFromMeta(meta),
+        drawerSpecial: drawerSpecialFromMeta(meta),
         layoutOrders: layoutOrdersFromMeta(meta),
         drawerItems: drawerItemRows.map((r) => ({
           id: r.id,
           kind: r.kind,
           text: r.text,
+          targetType: r.targetType,
+          targetRef: r.targetRef,
+          icon: r.icon,
           sort: r.sort,
         })),
         sync: {
@@ -1635,6 +1757,16 @@ export const Actions = {
         .set({ folderId: folder.parentId })
         .where(eq(schema.nodes.folderId, args.id));
       await db.delete(schema.folders).where(eq(schema.folders.id, args.id));
+      // Sidebar shortcuts to the deleted folder would dangle — remove them.
+      await db
+        .delete(schema.drawerItems)
+        .where(
+          and(
+            eq(schema.drawerItems.kind, "shortcut"),
+            eq(schema.drawerItems.targetType, "folder"),
+            eq(schema.drawerItems.targetRef, String(args.id)),
+          ),
+        );
       ctx.invalidateQueries();
       return { ok: true };
     },
@@ -1738,6 +1870,16 @@ export const Actions = {
       await db.delete(schema.milestones).where(eq(schema.milestones.nodeId, args.id));
       await db.delete(schema.feedItems).where(eq(schema.feedItems.topicId, args.id));
       await db.delete(schema.nodes).where(eq(schema.nodes.id, args.id));
+      // Sidebar shortcuts to the deleted item would dangle — remove them.
+      await db
+        .delete(schema.drawerItems)
+        .where(
+          and(
+            eq(schema.drawerItems.kind, "shortcut"),
+            eq(schema.drawerItems.targetType, "node"),
+            eq(schema.drawerItems.targetRef, String(args.id)),
+          ),
+        );
       ctx.invalidateQueries();
       return { ok: true };
     },
@@ -1797,11 +1939,10 @@ export const Actions = {
 
   sendMessage: defineAction({
     description:
-      "Sends a chat message. Fast mode replies immediately from the model; Agent mode hands the thread to Dayne's full Muse agent (tools, memory, connectors); Sync mode queues the message for two-way delivery — into the linked real Muse chat, or to the other Muse on a peer thread — and imports any reply. Fast/Agent messages stay inside this hub.",
+      "Sends a chat message — always to Dayne's full Muse agent (tools, memory, connectors, space editing); there is no fast/model mode and no send-mode toggle. Routing is automatic by thread: a local thread hands the conversation to the agent, who replies in-thread via appendAgentReply; a thread linked to a real Muse chat, or a peer thread with another Muse, queues the message for the agent to deliver two-way (into the real chat / to the peer) and import any reply. Only Dayne (or Gem Quota, granted owner tasks) can invoke the agent this way.",
     request: z.object({
       nodeId: z.number().int(),
       text: z.string().trim().min(1).max(20000),
-      mode: z.enum(["fast", "agent", "sync"]).default("fast"),
     }),
     response: z.object({ ok: z.boolean(), pending: z.boolean(), error: z.string().nullable() }),
     async handler(ctx, args) {
@@ -1813,21 +1954,15 @@ export const Actions = {
         .limit(1);
       if (!thread || thread.kind !== "chat") throw new Error("That chat no longer exists.");
       const link = threadLink(thread);
-      if (args.mode === "sync" && link.court) {
-        return {
-          ok: false,
-          pending: false,
-          error: "Court stays in Court — that chat is not synced into this hub.",
-        };
-      }
-      if (args.mode === "sync" && !link.linked && !link.peer) {
-        return {
-          ok: false,
-          pending: false,
-          error:
-            "This thread is local-only — it isn't linked to a real Muse chat yet. Tap Link in the thread to create or attach a real chat, then Send to Muse works two-way.",
-        };
-      }
+      // Every send invokes the full agent now, so the authority gate
+      // applies to all of them — checked before anything is stored, so
+      // a refused send leaves no orphan message (and nothing queued
+      // for a later sync to deliver as Dayne's).
+      requireAgentAuthority(ctx);
+      // Linked/peer threads deliver through the agent bridge; a Court
+      // thread is never delivered or synced out of this hub — the
+      // agent just replies in-thread like a local chat.
+      const deliver = (link.linked || Boolean(link.peer)) && !link.court;
       const [sent] = await db
         .insert(schema.messages)
         .values({
@@ -1835,7 +1970,7 @@ export const Actions = {
           role: "user",
           body: args.text,
           payload: JSON.stringify(
-            args.mode === "sync"
+            deliver
               ? { origin: "space", syncState: "queued" }
               : { origin: "space", syncState: "local" },
           ),
@@ -1850,7 +1985,7 @@ export const Actions = {
         .set({ ...titlePatch, updatedAt: new Date() })
         .where(eq(schema.nodes.id, args.nodeId));
 
-      if (args.mode === "sync") {
+      if (deliver) {
         await refreshQueuedCount(ctx, args.nodeId);
         const r = await dispatchChatSync(
           ctx,
@@ -1885,92 +2020,57 @@ export const Actions = {
         )
         .join("\n\n");
 
-      if (args.mode === "agent") {
-        requireAgentAuthority(ctx);
-        const [pending] = await db
-          .insert(schema.messages)
-          .values({ nodeId: args.nodeId, role: "assistant", body: "", state: "pending" })
-          .returning({ id: schema.messages.id });
-        const messageId = pending?.id ?? 0;
+      // Local thread: hand the conversation to the full agent.
+      const [pending] = await db
+        .insert(schema.messages)
+        .values({ nodeId: args.nodeId, role: "assistant", body: "", state: "pending" })
+        .returning({ id: schema.messages.id });
+      const messageId = pending?.id ?? 0;
+      await upsertWork(ctx, {
+        nodeId: args.nodeId,
+        title: args.text.slice(0, 90),
+        status: "working",
+        detail: "Agent is on it — full Muse privileges, including edits.",
+        source: "agent",
+        externalKey: `msg:${messageId}`,
+      });
+      const task = [
+        `Dayne is chatting with you inside his "Muse" hub Space (slug: muse), thread "${thread.title}" (node ${args.nodeId}). This is a real Muse chat with him, not a sandbox.`,
+        FULL_PRIVILEGE_INSTRUCTIONS,
+        `Act on his latest message: answer it, and if it asks for an edit, a build, a send or any other action, do that work now. When your reply is ready, save it by calling the appendAgentReply action of the muse space with arguments {"nodeId": ${args.nodeId}, "messageId": ${messageId}, "reply": "<your full reply text in Markdown>"}. That callback is how the reply reaches the thread; do not just answer in this task.`,
+        CARD_INSTRUCTIONS,
+        WORK_INSTRUCTIONS,
+        ``,
+        `Thread so far:`,
+        transcript,
+      ].join("\n");
+      const result = await ctx.agent.spawnTask(task, {
+        expectsAction: "appendAgentReply",
+        dedupeKey: `muse-chat-${args.nodeId}-${messageId}`,
+      });
+      if (!result.ok) {
+        await db
+          .update(schema.messages)
+          .set({ state: "failed", body: `Agent task couldn't start: ${result.error}` })
+          .where(eq(schema.messages.id, messageId));
         await upsertWork(ctx, {
           nodeId: args.nodeId,
           title: args.text.slice(0, 90),
-          status: "working",
-          detail: "Agent is on it — full Muse privileges, including edits.",
-          source: "agent",
+          status: "failed",
+          detail: `Agent task couldn't start: ${result.error}`,
           externalKey: `msg:${messageId}`,
         });
-        const task = [
-          `Dayne is chatting with you inside his "Muse" hub Space (slug: muse), thread "${thread.title}" (node ${args.nodeId}). This is a real Muse chat with him, not a sandbox.`,
-          FULL_PRIVILEGE_INSTRUCTIONS,
-          `Act on his latest message: answer it, and if it asks for an edit, a build, a send or any other action, do that work now. When your reply is ready, save it by calling the appendAgentReply action of the muse space with arguments {"nodeId": ${args.nodeId}, "messageId": ${messageId}, "reply": "<your full reply text in Markdown>"}. That callback is how the reply reaches the thread; do not just answer in this task.`,
-          CARD_INSTRUCTIONS,
-          WORK_INSTRUCTIONS,
-          ``,
-          `Thread so far:`,
-          transcript,
-        ].join("\n");
-        const result = await ctx.agent.spawnTask(task, {
-          expectsAction: "appendAgentReply",
-          dedupeKey: `muse-chat-${args.nodeId}-${messageId}`,
-        });
-        if (!result.ok) {
-          await db
-            .update(schema.messages)
-            .set({ state: "failed", body: `Agent task couldn't start: ${result.error}` })
-            .where(eq(schema.messages.id, messageId));
-          await upsertWork(ctx, {
-            nodeId: args.nodeId,
-            title: args.text.slice(0, 90),
-            status: "failed",
-            detail: `Agent task couldn't start: ${result.error}`,
-            externalKey: `msg:${messageId}`,
-          });
-          ctx.invalidateQueries();
-          return { ok: false, pending: false, error: result.error };
-        }
         ctx.invalidateQueries();
-        return { ok: true, pending: true, error: null };
+        return { ok: false, pending: false, error: result.error };
       }
-
-      try {
-        const { reply } = await ctx.inference.complete(
-          `Conversation so far:\n\n${transcript}\n\nReply to Dayne's latest message.`,
-          {
-            schema: z.object({ reply: z.string() }),
-            system:
-              "You are Muse, Dayne's personal agent, chatting inside his Muse hub Space. " +
-              "This fast chat has no tools, memory files or connector access — if Dayne asks for " +
-              "something that needs those, say so plainly and suggest Agent mode (the toggle above " +
-              "the composer). Be direct, concrete and concise; lead with the finding; no filler. " +
-              "Dayne builds artificial-life simulations in Brisbane and values evidence over claims.",
-            timeout_secs: 120,
-          },
-        );
-        await db.insert(schema.messages).values({
-          nodeId: args.nodeId,
-          role: "assistant",
-          body: reply,
-        });
-        ctx.invalidateQueries();
-        return { ok: true, pending: false, error: null };
-      } catch (e) {
-        const message = e instanceof Error ? e.message : String(e);
-        await db.insert(schema.messages).values({
-          nodeId: args.nodeId,
-          role: "assistant",
-          body: `Reply failed: ${message}`,
-          state: "failed",
-        });
-        ctx.invalidateQueries();
-        return { ok: false, pending: false, error: message };
-      }
+      ctx.invalidateQueries();
+      return { ok: true, pending: true, error: null };
     },
   }),
 
   appendAgentReply: defineAction({
     description:
-      "Callback for Agent-mode chat: saves the agent's Markdown reply into the thread (filling the pending placeholder), converts any fenced questionnaire/work blocks — or cardKind/cardJson — into answerable response cards, and closes the tracked-work row for this reply.",
+      "Callback for agent chat: saves the agent's Markdown reply into the thread (filling the pending placeholder), converts any fenced questionnaire/work blocks — or cardKind/cardJson — into answerable response cards, and closes the tracked-work row for this reply.",
     request: z.object({
       nodeId: z.number().int(),
       messageId: z.number().int(),
@@ -2077,11 +2177,10 @@ export const Actions = {
 
   startChatAbout: defineAction({
     description:
-      "Starts a new chat thread about an existing item (idea, goal, space, library entry…), seeded with its details; optionally hands it straight to the full agent.",
+      "Starts a new chat thread about an existing item (idea, goal, space, library entry…), seeded with its details, and hands it straight to Dayne's full agent (chat is always agent — no fast/model mode).",
     request: z.object({
       nodeId: z.number().int(),
       prompt: z.string().trim().max(4000).default(""),
-      mode: z.enum(["fast", "agent"]).default("agent"),
     }),
     response: z.object({ chatId: z.number() }),
     async handler(ctx, args) {
@@ -2092,6 +2191,7 @@ export const Actions = {
         .where(eq(schema.nodes.id, args.nodeId))
         .limit(1);
       if (!source) throw new Error("That item no longer exists.");
+      requireAgentAuthority(ctx);
       const [chat] = await db
         .insert(schema.nodes)
         .values({
@@ -2116,40 +2216,37 @@ export const Actions = {
         .join("\n\n");
       // Reuse sendMessage's machinery by inserting + dispatching inline.
       await db.insert(schema.messages).values({ nodeId: chat.id, role: "user", body: seed });
-      if (args.mode === "agent") {
-        requireAgentAuthority(ctx);
-        const [pending] = await db
-          .insert(schema.messages)
-          .values({ nodeId: chat.id, role: "assistant", body: "", state: "pending" })
-          .returning({ id: schema.messages.id });
-        const messageId = pending?.id ?? 0;
-        await upsertWork(ctx, {
-          nodeId: chat.id,
-          title: `${source.title}`.slice(0, 90),
-          status: "working",
-          detail: `Agent working on this ${source.kind.replace("_", " ")}.`,
-          source: "agent",
-          externalKey: `msg:${messageId}`,
-        });
-        const result = await ctx.agent.spawnTask(
-          [
-            `Dayne started a chat in his "Muse" hub Space (slug: muse, thread node ${chat.id}) about a ${source.kind}: "${source.title}".`,
-            FULL_PRIVILEGE_INSTRUCTIONS,
-            `Act on it. If it is an idea he wants built, build it (including creating/editing Spaces) or start the work and report what you did; if it is a question, answer it.`,
-            `Save your reply by calling the appendAgentReply action of the muse space with arguments {"nodeId": ${chat.id}, "messageId": ${messageId}, "reply": "<your full reply text in Markdown>"}.`,
-            CARD_INSTRUCTIONS,
-            WORK_INSTRUCTIONS,
-            ``,
-            seed,
-          ].join("\n"),
-          { expectsAction: "appendAgentReply", dedupeKey: `muse-about-${chat.id}` },
-        );
-        if (!result.ok) {
-          await db
-            .update(schema.messages)
-            .set({ state: "failed", body: `Agent task couldn't start: ${result.error}` })
-            .where(eq(schema.messages.id, messageId));
-        }
+      const [pending] = await db
+        .insert(schema.messages)
+        .values({ nodeId: chat.id, role: "assistant", body: "", state: "pending" })
+        .returning({ id: schema.messages.id });
+      const messageId = pending?.id ?? 0;
+      await upsertWork(ctx, {
+        nodeId: chat.id,
+        title: `${source.title}`.slice(0, 90),
+        status: "working",
+        detail: `Agent working on this ${source.kind.replace("_", " ")}.`,
+        source: "agent",
+        externalKey: `msg:${messageId}`,
+      });
+      const result = await ctx.agent.spawnTask(
+        [
+          `Dayne started a chat in his "Muse" hub Space (slug: muse, thread node ${chat.id}) about a ${source.kind}: "${source.title}".`,
+          FULL_PRIVILEGE_INSTRUCTIONS,
+          `Act on it. If it is an idea he wants built, build it (including creating/editing Spaces) or start the work and report what you did; if it is a question, answer it.`,
+          `Save your reply by calling the appendAgentReply action of the muse space with arguments {"nodeId": ${chat.id}, "messageId": ${messageId}, "reply": "<your full reply text in Markdown>"}.`,
+          CARD_INSTRUCTIONS,
+          WORK_INSTRUCTIONS,
+          ``,
+          seed,
+        ].join("\n"),
+        { expectsAction: "appendAgentReply", dedupeKey: `muse-about-${chat.id}` },
+      );
+      if (!result.ok) {
+        await db
+          .update(schema.messages)
+          .set({ state: "failed", body: `Agent task couldn't start: ${result.error}` })
+          .where(eq(schema.messages.id, messageId));
       }
       ctx.invalidateQueries();
       return { chatId: chat.id };
@@ -2844,7 +2941,7 @@ export const Actions = {
 
   clearLayoutOrders: defineAction({
     description:
-      "Resets every long-press module/collection order (and the drawer section orders) back to the built-in layout. Tile, folder and thread manual sorts are data order and are left alone.",
+      "Resets every long-press module/collection order (and the drawer section orders) back to the built-in layout, and brings back any removed built-in sidebar entries. Tile, folder and thread manual sorts are data order and are left alone; custom drawer items and shortcuts stay.",
     request: z.object({}),
     response: z.object({ cleared: z.number() }),
     async handler(ctx) {
@@ -2856,7 +2953,8 @@ export const Actions = {
           (k) =>
             k.startsWith(LAYOUT_ORDER_PREFIX) ||
             k === "drawer_muse_order" ||
-            k === "drawer_space_order",
+            k === "drawer_space_order" ||
+            k === "drawer_hidden",
         );
       if (keys.length > 0) {
         await db.delete(schema.meta).where(inArray(schema.meta.key, keys));
@@ -2868,24 +2966,83 @@ export const Actions = {
 
   createDrawerItem: defineAction({
     description:
-      "Adds a custom item to the left drawer: a text label, a line divider, or an empty spacer divider. It lands just above the Folders block and long-press-drags anywhere among the Muse and Space entries.",
+      "Adds a custom item to the left drawer: a text label, a line divider, an empty spacer divider, or a shortcut/button (targetType section|node|folder|action, targetRef = section id / node id / folder id / action id such as new-chat, sync-chats, disk-scan; text is the label, defaulting to the target's name; icon is an optional glyph name). It lands just above the Folders block and long-press-drags anywhere among the Muse and Space entries.",
     request: z.object({
       kind: z.enum(schema.DRAWER_ITEM_KINDS),
       text: z.string().trim().max(80).default(""),
+      targetType: z.enum(["section", "node", "folder", "action"]).optional(),
+      targetRef: z.string().trim().max(80).default(""),
+      icon: z.string().trim().max(24).default(""),
     }),
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
-      if (args.kind === "text" && !args.text) {
+      const db = ctx.db<typeof schema>();
+      let label = args.text;
+      let targetType = "";
+      let targetRef = "";
+      if (args.kind === "text" && !label) {
         throw new Error("Write the label text first.");
       }
-      const db = ctx.db<typeof schema>();
+      if (args.kind === "shortcut") {
+        if (!args.targetType || !args.targetRef) {
+          throw new Error("Pick what the shortcut opens first.");
+        }
+        targetType = args.targetType;
+        targetRef = args.targetRef;
+        if (targetType === "section") {
+          const known: readonly string[] = [
+            ...DRAWER_MUSE_SECTIONS,
+            ...DRAWER_SPACE_SECTIONS,
+          ];
+          if (!known.includes(targetRef)) {
+            throw new Error("That section doesn't exist.");
+          }
+          if (!label) label = targetRef;
+        } else if (targetType === "node") {
+          const nodeId = Number(targetRef);
+          const [node] = Number.isInteger(nodeId)
+            ? await db
+                .select()
+                .from(schema.nodes)
+                .where(eq(schema.nodes.id, nodeId))
+                .limit(1)
+            : [];
+          if (!node) throw new Error("That item no longer exists.");
+          if (!label) label = node.title.slice(0, 80);
+        } else if (targetType === "action") {
+          if (!(DRAWER_ACTION_IDS as readonly string[]).includes(targetRef)) {
+            throw new Error("That button action doesn't exist.");
+          }
+          if (!label) label = targetRef;
+        } else {
+          const folderId = Number(targetRef);
+          const [folder] = Number.isInteger(folderId)
+            ? await db
+                .select()
+                .from(schema.folders)
+                .where(eq(schema.folders.id, folderId))
+                .limit(1)
+            : [];
+          if (!folder) throw new Error("That folder no longer exists.");
+          if (!label) label = folder.name.slice(0, 80);
+        }
+      }
+      if (
+        args.icon &&
+        !(DRAWER_ICONS as readonly string[]).includes(args.icon)
+      ) {
+        throw new Error("That icon doesn't exist.");
+      }
       const existing = await db.select().from(schema.drawerItems);
       const sort = existing.reduce((max, r) => Math.max(max, r.sort), 0) + 10;
       const [row] = await db
         .insert(schema.drawerItems)
         .values({
           kind: args.kind,
-          text: args.kind === "text" ? args.text : "",
+          text: args.kind === "line" || args.kind === "space" ? "" : label,
+          targetType,
+          targetRef,
+          icon: args.icon,
           sort,
         })
         .returning({ id: schema.drawerItems.id });
@@ -2918,11 +3075,12 @@ export const Actions = {
 
   updateDrawerItem: defineAction({
     description:
-      "Edits a custom left-drawer item: change a text label's wording, or switch it between text, line divider and empty spacer.",
+      "Edits a custom left-drawer item: rename a text label or shortcut, change its icon, or switch a label/divider between text, line and empty spacer. A shortcut keeps its target; delete and re-add to point it elsewhere.",
     request: z.object({
       id: z.number().int(),
       kind: z.enum(schema.DRAWER_ITEM_KINDS).optional(),
       text: z.string().trim().max(80).optional(),
+      icon: z.string().trim().max(24).optional(),
     }),
     response: z.object({ ok: z.boolean() }),
     async handler(ctx, args) {
@@ -2935,14 +3093,29 @@ export const Actions = {
       if (!row) throw new Error("That drawer item no longer exists.");
       const kind = args.kind ?? row.kind;
       const text = args.text ?? row.text;
-      if (kind === "text" && !text.trim()) {
+      if ((kind === "text" || kind === "shortcut") && !text.trim()) {
         throw new Error("Write the label text first.");
+      }
+      if (kind === "shortcut" && row.kind !== "shortcut") {
+        throw new Error("Add a shortcut from the drawer's Add panel instead.");
+      }
+      if (
+        args.icon !== undefined &&
+        args.icon !== "" &&
+        !(DRAWER_ICONS as readonly string[]).includes(args.icon)
+      ) {
+        throw new Error("That icon doesn't exist.");
       }
       await db
         .update(schema.drawerItems)
         .set({
           kind,
-          text: kind === "text" ? text.trim() : "",
+          text: kind === "line" || kind === "space" ? "" : text.trim(),
+          // Leaving shortcut-hood drops the target with it.
+          ...(kind === "shortcut"
+            ? {}
+            : { targetType: "", targetRef: "" }),
+          ...(args.icon !== undefined ? { icon: args.icon } : {}),
           updatedAt: new Date(),
         })
         .where(eq(schema.drawerItems.id, args.id));
@@ -2952,7 +3125,8 @@ export const Actions = {
   }),
 
   deleteDrawerItem: defineAction({
-    description: "Removes a custom text/line/spacer item from the left drawer.",
+    description:
+      "Removes a custom text/line/spacer/shortcut item from the left drawer. The shortcut's target itself is untouched.",
     request: z.object({ id: z.number().int() }),
     response: z.object({ ok: z.boolean() }),
     async handler(ctx, args) {
@@ -2960,6 +3134,177 @@ export const Actions = {
         .db<typeof schema>()
         .delete(schema.drawerItems)
         .where(eq(schema.drawerItems.id, args.id));
+      // Prune its id from the stored drawer order so the order only
+      // ever names entries that exist (or hidden built-ins).
+      const meta = await getMeta(ctx);
+      const key = `${LAYOUT_ORDER_PREFIX}items:drawer`;
+      const raw = meta.get(key);
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw) as unknown;
+          if (Array.isArray(parsed)) {
+            const ids = parsed.filter(
+              (x): x is string =>
+                typeof x === "string" && x !== `custom:${args.id}`,
+            );
+            await setMeta(ctx, { [key]: JSON.stringify(ids) });
+          }
+        } catch {
+          // Corrupt stored order: base order applies regardless.
+        }
+      }
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  setDrawerEntryHidden: defineAction({
+    description:
+      "Removes or re-adds a built-in left-drawer entry (section:<id> for Muse/Space entries, heading:in-this-space, heading:folders, folders for the folder-tree block, footer for the sync status). Removed entries persist server-side in meta drawer_hidden — reloads and syncs never bring them back; only re-adding here or restoring defaults does. The entry keeps its place in the stored drawer order, so re-adding returns it where it was.",
+    request: z.object({
+      entryId: z.string().trim().min(1).max(80),
+      hidden: z.boolean(),
+    }),
+    response: z.object({ ok: z.boolean(), hidden: z.array(z.string()) }),
+    async handler(ctx, args) {
+      if (
+        !(DRAWER_BUILTIN_ENTRY_IDS as readonly string[]).includes(args.entryId)
+      ) {
+        throw new Error("That isn't a built-in drawer entry.");
+      }
+      const meta = await getMeta(ctx);
+      const current = new Set(drawerHiddenFromMeta(meta));
+      if (args.hidden) current.add(args.entryId);
+      else current.delete(args.entryId);
+      const hidden = [...current];
+      await setMeta(ctx, { drawer_hidden: JSON.stringify(hidden) });
+      ctx.invalidateQueries();
+      return { ok: true, hidden };
+    },
+  }),
+
+  restoreDrawerDefaults: defineAction({
+    description:
+      "Restores the left drawer's built-in entries: every removed Muse/Space entry, heading, All Chats/All Spaces special folder, folder-tree block and sync footer comes back (including items removed from inside the special folders), and the drawer order returns to the built-in sequence. Custom labels, dividers, shortcuts and folders are kept.",
+    request: z.object({}),
+    response: z.object({ ok: z.boolean(), restored: z.number() }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const meta = await getMeta(ctx);
+      const restored = drawerHiddenFromMeta(meta).length;
+      const keys = [
+        "drawer_hidden",
+        "drawer_muse_order",
+        "drawer_space_order",
+        "drawer_special_collapsed",
+        "drawer_special_hidden_chats",
+        "drawer_special_hidden_spaces",
+        "drawer_special_order_chats",
+        "drawer_special_order_spaces",
+        `${LAYOUT_ORDER_PREFIX}items:drawer`,
+      ].filter((k) => meta.has(k));
+      if (keys.length > 0) {
+        await db.delete(schema.meta).where(inArray(schema.meta.key, keys));
+      }
+      ctx.invalidateQueries();
+      return { ok: true, restored };
+    },
+  }),
+
+  setDrawerSpecialCollapsed: defineAction({
+    description:
+      "Persists whether a special sidebar folder (All Chats / All Spaces) is collapsed or expanded, across reloads and syncs.",
+    request: z.object({
+      kind: z.enum(["chat", "space"]),
+      collapsed: z.boolean(),
+    }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const meta = await getMeta(ctx);
+      const current = drawerSpecialFromMeta(meta).collapsed;
+      current[args.kind] = args.collapsed;
+      await setMeta(ctx, {
+        drawer_special_collapsed: JSON.stringify(current),
+      });
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  setDrawerSpecialItemHidden: defineAction({
+    description:
+      "Removes one chat/space from its special sidebar folder (All Chats / All Spaces) without touching the underlying chat/space, or re-adds it (hidden=false). Type-enforced: All Chats accepts only chats, All Spaces only spaces — a wrong-type item is rejected. Removed items persist server-side, so sync never resurrects them; new chats/spaces from sync appear automatically.",
+    request: z.object({
+      kind: z.enum(["chat", "space"]),
+      nodeId: z.number().int(),
+      hidden: z.boolean(),
+    }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [node] = await db
+        .select()
+        .from(schema.nodes)
+        .where(eq(schema.nodes.id, args.nodeId))
+        .limit(1);
+      if (!node) throw new Error("That item no longer exists.");
+      if (node.kind !== args.kind) {
+        throw new Error(
+          args.kind === "chat"
+            ? `All Chats can only contain chats — “${node.title}” is a ${node.kind.replace("_", " ")}.`
+            : `All Spaces can only contain spaces — “${node.title}” is a ${node.kind.replace("_", " ")}.`,
+        );
+      }
+      const meta = await getMeta(ctx);
+      const special = drawerSpecialFromMeta(meta);
+      const key =
+        args.kind === "chat"
+          ? "drawer_special_hidden_chats"
+          : "drawer_special_hidden_spaces";
+      const current = new Set(
+        args.kind === "chat" ? special.hiddenChatIds : special.hiddenSpaceIds,
+      );
+      if (args.hidden) current.add(args.nodeId);
+      else current.delete(args.nodeId);
+      await setMeta(ctx, { [key]: JSON.stringify([...current]) });
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  setDrawerSpecialOrder: defineAction({
+    description:
+      "Persists the manual order of items inside a special sidebar folder (All Chats / All Spaces), in array order. Type-enforced: every id must be an existing node of that folder's kind — wrong-type ids are rejected, so nothing but chats can enter All Chats and nothing but spaces All Spaces.",
+    request: z.object({
+      kind: z.enum(["chat", "space"]),
+      ids: z.array(z.number().int()).min(1).max(1000),
+    }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      if (new Set(args.ids).size !== args.ids.length) {
+        throw new Error("Special-folder order contains duplicates.");
+      }
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.nodes)
+        .where(inArray(schema.nodes.id, args.ids));
+      if (rows.length !== args.ids.length) {
+        throw new Error("One of those items no longer exists.");
+      }
+      const wrong = rows.find((n) => n.kind !== args.kind);
+      if (wrong) {
+        throw new Error(
+          args.kind === "chat"
+            ? `All Chats can only contain chats — “${wrong.title}” is a ${wrong.kind.replace("_", " ")}.`
+            : `All Spaces can only contain spaces — “${wrong.title}” is a ${wrong.kind.replace("_", " ")}.`,
+        );
+      }
+      await setMeta(ctx, {
+        [args.kind === "chat"
+          ? "drawer_special_order_chats"
+          : "drawer_special_order_spaces"]: JSON.stringify(args.ids),
+      });
       ctx.invalidateQueries();
       return { ok: true };
     },

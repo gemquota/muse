@@ -2073,7 +2073,7 @@ export function SideChatsSection() {
           <>
             <p className="mb-2 flex items-center gap-1.5 text-xs text-[var(--dim)]">
               <Link2 size={13} /> Started in this hub. Open one and tap Link
-              to turn on two-way “Send to Muse”.
+              so your agent delivers messages there two-way.
             </p>
             <NodeRows nodes={local} group="items:side-chats-local" label="Local-only chats" newFirst />
           </>
@@ -2342,6 +2342,21 @@ export function SettingsSection() {
       hub.refresh();
     },
     onError: (e) => hub.notice(e instanceof Error ? e.message : "Clear failed."),
+  });
+  const [confirmRestoreSidebar, setConfirmRestoreSidebar] = useState(false);
+  const restoreSidebar = useMutation({
+    mutationFn: () => api.restoreDrawerDefaults({}),
+    onSuccess: (r) => {
+      setConfirmRestoreSidebar(false);
+      hub.notice(
+        r.restored > 0
+          ? `Default sidebar restored — ${r.restored} removed ${r.restored === 1 ? "entry" : "entries"} back. Custom items and shortcuts kept.`
+          : "Default sidebar restored. Custom items and shortcuts kept.",
+      );
+      hub.refresh();
+    },
+    onError: (e) =>
+      hub.notice(e instanceof Error ? e.message : "Sidebar restore failed."),
   });
   const resetLayout = useMutation({
     mutationFn: () => api.clearLayoutOrders({}),
@@ -2621,8 +2636,49 @@ export function SettingsSection() {
           <p className="text-sm text-[var(--text)]">
             Layout: long-press any module, tile, row or chip anywhere in
             the hub and drag to reorganise it. Order persists across
-            reloads and syncs.
+            reloads and syncs. The sidebar's pencil edits it: remove or
+            re-add any entry (including All Chats / All Spaces), + adds
+            any button, shortcut, label or divider
+            {state.drawerHidden.length > 0
+              ? ` — ${state.drawerHidden.length} built-in ${state.drawerHidden.length === 1 ? "entry is" : "entries are"} currently removed`
+              : ""}
+            .
           </p>
+          {confirmRestoreSidebar ? (
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <p className="w-full text-sm text-[var(--text)]">
+                Restore the default sidebar? Removed entries come back and
+                sidebar order resets — custom items, shortcuts and folders
+                are kept.
+              </p>
+              <button
+                type="button"
+                aria-label="Confirm restore default sidebar"
+                className={primaryBtn}
+                disabled={restoreSidebar.isPending}
+                onClick={() => restoreSidebar.mutate()}
+              >
+                {restoreSidebar.isPending ? "Restoring…" : "Restore default sidebar"}
+              </button>
+              <button
+                type="button"
+                aria-label="Cancel restoring default sidebar"
+                className={ghostBtn}
+                onClick={() => setConfirmRestoreSidebar(false)}
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              aria-label="Restore default sidebar entries"
+              className={`${ghostBtn} mt-2`}
+              onClick={() => setConfirmRestoreSidebar(true)}
+            >
+              Restore default sidebar
+            </button>
+          )}
           <button
             type="button"
             aria-label="Reset all module and list layout order to built-in"

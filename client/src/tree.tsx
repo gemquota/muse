@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { ChevronRight, Folder, FolderOpen, GripVertical, Plus } from "lucide-react";
+import { ChevronRight, Folder, FolderOpen, GripVertical, Pencil, Plus, Trash2 } from "lucide-react";
 import { api } from "./api";
 import {
   ReorderBar,
@@ -83,11 +83,15 @@ export function NodeRow({ node, showFolder = true }: { node: Node; showFolder?: 
 export function FolderTree({
   compact: _compact = false,
   reorder: externalReorder,
+  editable = false,
 }: {
   compact?: boolean;
   /** Main drawer passes its shared hook; standalone trees (Organise)
    *  run their own so folders long-press-drag among siblings anywhere. */
   reorder?: LongPressReorder;
+  /** Sidebar edit mode: each folder gets edit + delete (confirmed;
+   *  contents move up a level, nothing inside is deleted). */
+  editable?: boolean;
 }) {
   const hub = useHub();
   const persistOrder = useMutation({
@@ -109,6 +113,17 @@ export function FolderTree({
   });
   const reorder = externalReorder ?? internalReorder;
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const deleteFolder = useMutation({
+    mutationFn: (id: number) => api.deleteFolder({ id }),
+    onSuccess: () => {
+      setConfirmDeleteId(null);
+      hub.notice("Folder deleted — its contents moved up a level, nothing was deleted.");
+      hub.refresh();
+    },
+    onError: (e) =>
+      hub.notice(e instanceof Error ? e.message : "Folder delete failed."),
+  });
   const counts = useMemo(() => {
     const map = new Map<number, number>();
     for (const f of hub.state.folders) {
@@ -219,6 +234,30 @@ export function FolderTree({
                 onMoveUp={() => reorder.move(group, orderedIds, folder.id, -1)}
                 onMoveDown={() => reorder.move(group, orderedIds, folder.id, 1)}
               />
+            ) : editable ? (
+              <>
+                <button
+                  type="button"
+                  data-reorder-ignore
+                  aria-label={`Edit folder ${folder.name}`}
+                  title={`Edit folder ${folder.name}`}
+                  className="rounded-full p-1.5 text-[var(--dim)]"
+                  onClick={() => hub.editFolder(folder)}
+                >
+                  <Pencil size={14} />
+                </button>
+                <button
+                  type="button"
+                  data-reorder-ignore
+                  aria-label={`Delete folder ${folder.name}`}
+                  title={`Delete folder ${folder.name}`}
+                  className="rounded-full p-1.5"
+                  style={{ color: "var(--danger)" }}
+                  onClick={() => setConfirmDeleteId(folder.id)}
+                >
+                  <Trash2 size={14} />
+                </button>
+              </>
             ) : (
               <button
                 type="button"
@@ -231,6 +270,37 @@ export function FolderTree({
               </button>
             )}
           </div>
+          {editable && confirmDeleteId === folder.id && (
+            <div
+              className="mb-1 ml-6 flex flex-wrap items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--raised)] px-2.5 py-2"
+              style={{ marginLeft: depth * 14 + 26 }}
+            >
+              <p className="w-full text-xs text-[var(--text)]">
+                Delete folder “{folder.name}”? Its subfolders and filed
+                items move up a level — nothing inside is deleted.
+              </p>
+              <button
+                type="button"
+                data-reorder-ignore
+                aria-label={`Confirm delete folder ${folder.name}`}
+                className="rounded-full px-3 py-1.5 text-xs font-semibold text-white"
+                style={{ background: "var(--danger)" }}
+                disabled={deleteFolder.isPending}
+                onClick={() => deleteFolder.mutate(folder.id)}
+              >
+                {deleteFolder.isPending ? "Deleting…" : "Delete folder"}
+              </button>
+              <button
+                type="button"
+                data-reorder-ignore
+                aria-label={`Keep folder ${folder.name}`}
+                className="rounded-full border border-[var(--border)] px-3 py-1.5 text-xs text-[var(--dim)]"
+                onClick={() => setConfirmDeleteId(null)}
+              >
+                Keep folder
+              </button>
+            </div>
+          )}
           {isOpen && renderLevel(folder.id, depth + 1)}
         </div>
       );

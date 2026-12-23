@@ -1,0 +1,1 @@
+ALTER TABLE drawer_items ADD COLUMN icon TEXT NOT NULL DEFAULT '';

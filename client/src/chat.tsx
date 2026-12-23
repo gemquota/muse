@@ -24,7 +24,6 @@ import {
   Unlink,
   Users,
   X,
-  Zap,
 } from "lucide-react";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
@@ -812,7 +811,7 @@ function ChatList({
           back. Sync runs on send, on open, on Sync chats, and on a schedule.
           A chat started here is local-only until you open it and tap{" "}
           <strong>Link</strong> — your agent creates a real side chat for it (or
-          attaches an existing one), then “Send to Muse” mode appears.
+          attaches an existing one), then messages deliver there two-way.
         </p>
         {peerOpen && (
           <form
@@ -893,7 +892,7 @@ function ChatList({
           node: visible.length === 0 ? (
         <EmptyState
           title={archiveFilter === "archived" ? "No archived chats" : "No chats here yet"}
-          body="Start one — Fast mode answers instantly, Agent mode hands the thread to your full Muse with memory, connectors and tools. Sync from Muse also pulls your real chat list in, and Fetch history imports a thread's real messages."
+          body="Start one — every message goes to your full Muse agent, with memory, connectors and tools. Sync from Muse also pulls your real chat list in, and Fetch history imports a thread's real messages."
           actionLabel={archiveFilter === "archived" ? undefined : "Start a chat"}
           onAction={archiveFilter === "archived" ? undefined : () => hub.createIn("chat")}
         />
@@ -943,18 +942,13 @@ function Conversation({
   const hub = useHub();
   const queryClient = useQueryClient();
   const [text, setText] = useState("");
-  const nodeForMode = hub.state.nodes.find((n) => n.id === chatId);
-  const linked = nodeForMode ? isLinkedChat(nodeForMode) : false;
-  const peer = nodeForMode ? peerOf(nodeForMode) : "";
-  const peerLabel = nodeForMode ? peerLabelOf(nodeForMode) : "";
-  const [mode, setMode] = useState<"fast" | "agent" | "sync">(() =>
-    linked || peer
-      ? "sync"
-      : typeof localStorage !== "undefined" &&
-          localStorage.getItem("muse-chat-mode") === "agent"
-        ? "agent"
-        : "fast",
-  );
+  const nodeForRouting = hub.state.nodes.find((n) => n.id === chatId);
+  const linked = nodeForRouting ? isLinkedChat(nodeForRouting) : false;
+  const peer = nodeForRouting ? peerOf(nodeForRouting) : "";
+  const peerLabel = nodeForRouting ? peerLabelOf(nodeForRouting) : "";
+  // No send-mode toggle: every message goes to the full agent. The
+  // server routes by thread — local threads get an agent reply here,
+  // linked/peer threads are delivered two-way by the same agent.
   const [error, setError] = useState("");
   const [workOpen, setWorkOpen] = useState(true);
   // Link panel (local-only chats): create a real side chat, or attach an
@@ -1042,18 +1036,18 @@ function Conversation({
   });
 
   const send = useMutation({
-    mutationFn: () => api.sendMessage({ nodeId: chatId, text: text.trim(), mode }),
+    mutationFn: () => api.sendMessage({ nodeId: chatId, text: text.trim() }),
     onSuccess: (result) => {
       if (result.ok) {
         // Own message: jump to the end of the thread.
         nearBottomRef.current = true;
         setText("");
         setError(result.error ?? "");
-        if (mode === "sync" && !result.error) {
+        if ((linked || peer) && !result.error) {
           hub.notice(
             peer
-              ? `Queued for ${peerLabel} — delivery confirms in the thread.`
-              : "Queued — delivering into the real chat; reply imports here.",
+              ? `With your agent — delivering to ${peerLabel}; delivery confirms in the thread.`
+              : "With your agent — delivering into the real chat; reply imports here.",
           );
         }
       } else {
@@ -1128,7 +1122,7 @@ function Conversation({
       if (r.ok) {
         setLinkError("");
         setDirectChatId("");
-        hub.notice("Linked — “Send to Muse” mode is on.");
+        hub.notice("Linked — your agent now delivers messages into the real chat and imports replies.");
       } else {
         setLinkError(r.error ?? "Direct link failed.");
       }
@@ -1142,7 +1136,6 @@ function Conversation({
     onSuccess: (r) => {
       setConfirmUnlink(false);
       if (r.ok) {
-        setMode((m) => (m === "sync" ? "agent" : m));
         hub.notice(
           r.wasLinked
             ? "Unlinked — this thread is local-only again. The real chat still exists in Muse."
@@ -1156,8 +1149,8 @@ function Conversation({
     onError: (e) => setError(e instanceof Error ? e.message : "Unlink failed."),
   });
 
-  // While a link is pending, poll hub state so the linked/failed result
-  // (and the Send-to mode it unlocks) lands without a manual refresh.
+  // While a link is pending, poll hub state so the linked/failed
+  // result lands without a manual refresh.
   useEffect(() => {
     if (!linkPending) return;
     const timer = setInterval(() => {
@@ -1169,16 +1162,15 @@ function Conversation({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [linkPending, chatId]);
 
-  // The moment linking completes, Send-to mode appears — select it and
-  // say so, unless this thread was already linked on open.
+  // The moment linking completes, say so — unless this thread was
+  // already linked on open. Routing switches automatically.
   const wasLinkedRef = useRef(linked);
   useEffect(() => {
     if (linked && !wasLinkedRef.current) {
-      setMode("sync");
       setLinkOpen(false);
       setLinkError("");
       hub.notice(
-        `Linked to the real Muse chat “${linkedTitle}” — “Send to Muse” mode is on.`,
+        `Linked to the real Muse chat “${linkedTitle}” — your agent now delivers messages there and imports replies.`,
       );
     }
     wasLinkedRef.current = linked;
@@ -1427,7 +1419,7 @@ function Conversation({
               ? `Linking${metaStr(node, "linkMode") === "existing" ? " to the existing real chat" : " — your agent is creating a real side chat"}… this thread is local-only until the real chat is confirmed.`
               : linkFailed
                 ? `Link ${linkState === "stale" ? "never reported back" : "failed"}${metaStr(node, "linkNote") ? `: ${metaStr(node, "linkNote")}` : ""} — still local-only. Tap Retry link to try again.`
-                : "Local-only — Fast/Agent stay in this hub. Tap Link to attach a real Muse chat and turn on two-way “Send to Muse”."}
+                : "Local-only — your agent replies in this hub. Tap Link to attach a real Muse chat so messages deliver there two-way."}
             {metaStr(node, "historyImportedAt")
               ? ` Real history imported ${timeAgo(metaStr(node, "historyImportedAt"))}${importedCount ? ` · ${importedCount} imported messages (read-only, branchable)` : ""}.`
               : ""}
@@ -1476,11 +1468,11 @@ function Conversation({
           <p className="mt-1 text-xs leading-relaxed text-[var(--dim)]">
             A Space can't reach Muse chats directly, so your agent does the
             linking and reports the real chat back — this thread shows linked
-            only once that's confirmed, never before. After linking, “Send to
-            Muse” mode appears: messages queue here, your agent delivers them
-            into the real chat and confirms each one, and replies import on
-            sync. Messages already in this thread stay here; they aren't sent
-            anywhere by linking.
+            only once that's confirmed, never before. After linking, messages
+            you send here go to your agent, who delivers them into the real
+            chat and confirms each one; replies import on sync. Messages
+            already in this thread stay here; they aren't sent anywhere by
+            linking.
           </p>
           {linkError && (
             <p role="alert" className="mt-2 text-sm" style={{ color: "var(--danger)" }}>
@@ -1654,10 +1646,10 @@ function Conversation({
         {messages.length === 0 && !thread.isPending && (
           <p className="rounded-[var(--radius)] border border-dashed border-[var(--border)] px-4 py-6 text-center text-sm text-[var(--dim)]">
             {peer
-              ? `Say something to ${peerLabel}. It queues here and your agent delivers it over your Muse network connection; replies land in this thread on sync.`
+              ? `Say something to ${peerLabel}. Your agent delivers it over your Muse network connection; replies land in this thread on sync.`
               : linked
-                ? "Linked to your real Muse chat. Sync now imports its messages; sending in “Send to Muse” mode delivers into that chat and imports the reply."
-                : "Say something. Fast is instant with no tools; Agent is your full Muse — memory, connectors, and it can edit spaces including this one. This thread is local-only: tap Link to attach a real Muse chat and turn on two-way “Send to Muse”. When Muse needs your input it will ask with a questionnaire or propose work for Accept/Deny right here."}
+                ? "Linked to your real Muse chat. Sync now imports its messages; sending here hands the message to your agent, who delivers it into that chat and imports the reply."
+                : "Say something — it goes to your full Muse agent: memory, connectors, tools, and it can edit spaces including this one. This thread is local-only: tap Link to attach a real Muse chat for two-way delivery. When Muse needs your input it will ask with a questionnaire or propose work for Accept/Deny right here."}
           </p>
         )}
         {messages.map((m) => {
@@ -1698,7 +1690,7 @@ function Conversation({
         />
       </div>
 
-      {/* Pinned reply UI: mode controls, input and send always reachable. */}
+      {/* Pinned reply UI: agent row, input and send always reachable. */}
       <div className="shrink-0 border-t border-[var(--border)] bg-[var(--bg)] pt-2">
         <ReorderableModules
           group="modules:composer"
@@ -1708,79 +1700,25 @@ function Conversation({
           modules={[
             {
               id: "mode",
-              label: "Chat mode",
+              label: "Agent",
               node: (
-        <div role="group" aria-label="Chat mode">
+        <div role="group" aria-label="Agent">
           <ReorderableList
             group="items:composer-modes"
-            label="Chat modes"
-            items={["fast", "agent", "sync-or-link", "hint"]}
+            label="Composer agent row"
+            items={node && !linked && !peer ? ["sync-or-link", "hint"] : ["hint"]}
             getId={(id) => id}
             getLabel={(id) => id}
             className="flex flex-wrap items-center gap-2"
             moveButtons={false}
             renderItem={(id) =>
-              id === "fast" ? (
-          <button
-            type="button"
-            aria-label="Fast mode: instant model reply, no tools"
-            aria-pressed={mode === "fast"}
-            className={`flex items-center gap-1 rounded-full px-3 py-1.5 text-sm font-medium ${
-              mode === "fast"
-                ? "bg-[var(--accent)] text-[var(--on-accent)]"
-                : "border border-[var(--border)] text-[var(--dim)]"
-            }`}
-            onClick={() => {
-              setMode("fast");
-              localStorage.setItem("muse-chat-mode", "fast");
-            }}
-          >
-            <Zap size={14} /> Fast
-          </button>
-              ) : id === "agent" ? (
-          <button
-            type="button"
-            aria-label="Agent mode: full Muse with memory, connectors, tools and space editing"
-            aria-pressed={mode === "agent"}
-            className={`flex items-center gap-1 rounded-full px-3 py-1.5 text-sm font-medium ${
-              mode === "agent"
-                ? "bg-[var(--accent)] text-[var(--on-accent)]"
-                : "border border-[var(--border)] text-[var(--dim)]"
-            }`}
-            onClick={() => {
-              setMode("agent");
-              localStorage.setItem("muse-chat-mode", "agent");
-            }}
-          >
-            <Bot size={14} /> Agent
-          </button>
-              ) : id === "sync-or-link" ? (
-                linked || peer ? (
-            <button
-              type="button"
-              aria-label={
-                peer
-                  ? `Send to ${peerLabel} via your Muse network connection`
-                  : "Send into the linked real Muse chat and import the reply"
-              }
-              aria-pressed={mode === "sync"}
-              className={`flex items-center gap-1 rounded-full px-3 py-1.5 text-sm font-medium ${
-                mode === "sync"
-                  ? "bg-[var(--teal)] text-white"
-                  : "border border-[var(--border)] text-[var(--dim)]"
-              }`}
-              onClick={() => setMode("sync")}
-            >
-              {peer ? <Users size={14} /> : <Link2 size={14} />}
-              {peer ? `Send to ${peerLabel}` : "Send to Muse"}
-            </button>
-                ) : node ? (
+              id === "sync-or-link" ? (
             <button
               type="button"
               aria-label={
                 linkPending
-                  ? "Linking to a real Muse chat — Send to Muse appears once linked"
-                  : "Link this chat to a real Muse chat to enable Send to Muse"
+                  ? "Linking to a real Muse chat — two-way delivery starts once linked"
+                  : "Link this chat to a real Muse chat for two-way delivery"
               }
               aria-expanded={linkOpen}
               className="flex items-center gap-1 rounded-full border px-3 py-1.5 text-sm font-medium"
@@ -1788,18 +1726,16 @@ function Conversation({
               onClick={() => setLinkOpen((v) => !v)}
             >
               <Link2 size={14} />
-              {linkPending ? "Linking…" : "Link for Send to Muse"}
+              {linkPending ? "Linking…" : "Link to a real chat"}
             </button>
-                ) : null
               ) : (
-          <span className="text-xs text-[var(--dim)]">
-            {mode === "fast"
-              ? "Instant reply in this hub only — no tools, memory or edits."
-              : mode === "agent"
-                ? "Full Muse privileges: memory, connectors, tools, and it can edit spaces including this one. Platform approval cards still apply where Muse requires them. Work is tracked above; Muse asks via questionnaire / Accept-Deny cards here."
-                : peer
-                  ? `Queues here, your agent delivers to ${peerLabel} and confirms; replies import on sync.`
-                  : "Queues here, your agent delivers into the real chat and imports the reply. Fast/Agent stay in this hub."}
+          <span className="flex items-center gap-1.5 text-xs text-[var(--dim)]">
+            <Bot size={14} className="shrink-0 text-[var(--accent)]" />
+            {peer
+              ? `Your agent delivers to ${peerLabel} and confirms; replies import on sync.`
+              : linked
+                ? "Your agent delivers into the linked real chat and imports the reply."
+                : "Your agent — full Muse: memory, connectors, tools, and it can edit spaces including this one. Approval cards still apply; work is tracked above."}
           </span>
               )
             }
@@ -1845,7 +1781,7 @@ function Conversation({
           <textarea
             {...FIELDS.sendMessage.text}
             aria-label="Message Muse"
-            placeholder={mode === "agent" ? "Ask your agent — edits, builds, anything…" : mode === "sync" ? (peer ? `Message ${peerLabel}…` : "Message into the real chat…") : "Message Muse…"}
+            placeholder={peer ? `Message ${peerLabel}…` : linked ? "Message into the real chat…" : "Ask your agent — edits, builds, anything…"}
             value={text}
             onChange={(e) => setText(e.target.value)}
             rows={2}
@@ -1887,11 +1823,9 @@ function Conversation({
         )}
         {send.isPending && (
           <p className="mt-1 text-xs text-[var(--dim)]">
-            {mode === "agent"
-              ? "Handing to your agent…"
-              : mode === "sync"
-                ? "Queueing for delivery…"
-                : "Muse is replying…"}
+            {linked || peer
+              ? "Handing to your agent to deliver…"
+              : "Handing to your agent…"}
           </p>
         )}
                 </>

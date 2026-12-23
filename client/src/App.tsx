@@ -1077,7 +1077,7 @@ function NodeSheet({
   });
   const chatAbout = useMutation({
     mutationFn: (prompt: string) =>
-      api.startChatAbout({ nodeId: node.id, prompt, mode: "agent" }),
+      api.startChatAbout({ nodeId: node.id, prompt }),
     onSuccess: (r) => {
       onClose();
       hub.openChat(r.chatId);
@@ -1679,7 +1679,7 @@ function NodeSheet({
                 <p>
                   Local-only — no real Muse chat behind this thread yet, so
                   there's no two-way sync. Link it (new real side chat, or an
-                  existing one) to turn on “Send to Muse”.
+                  existing one) so your agent delivers messages there two-way.
                   {metaStr(node, "linkState") === "failed" &&
                   metaStr(node, "linkNote")
                     ? ` Last link failed: ${metaStr(node, "linkNote")}`
