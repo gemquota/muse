@@ -5893,6 +5893,7 @@ export const Actions = {
         payloadJson,
         state: "received",
         attempts: 0,
+        maxAttempts: 8,
         error: "",
       }).onConflictDoNothing().returning({ id: schema.integrationInbox.id });
       const [row] = await db.select().from(schema.integrationInbox).where(and(
@@ -5920,7 +5921,7 @@ export const Actions = {
       const db = ctx.db<typeof schema>();
       const now = new Date();
       const candidates = await db.select().from(schema.integrationInbox).where(or(
-        eq(schema.integrationInbox.state, "received"),
+        and(eq(schema.integrationInbox.state, "received"), or(isNull(schema.integrationInbox.nextAttemptAt), lte(schema.integrationInbox.nextAttemptAt, now))),
         and(eq(schema.integrationInbox.state, "processing"), lte(schema.integrationInbox.leaseExpiresAt, now)),
       )).orderBy(asc(schema.integrationInbox.receivedAt), asc(schema.integrationInbox.id)).limit(args.limit);
       const events = [];
@@ -5932,7 +5933,7 @@ export const Actions = {
         }).where(and(
           eq(schema.integrationInbox.id, candidate.id),
           or(
-            eq(schema.integrationInbox.state, "received"),
+            and(eq(schema.integrationInbox.state, "received"), or(isNull(schema.integrationInbox.nextAttemptAt), lte(schema.integrationInbox.nextAttemptAt, now))),
             and(eq(schema.integrationInbox.state, "processing"), lte(schema.integrationInbox.leaseExpiresAt, now)),
           ),
         )).returning();
@@ -5963,11 +5964,13 @@ export const Actions = {
         throw new Error("Inbound event lease is missing, expired or superseded.");
       }
       const state = args.outcome === "retry" ? "received" : args.outcome;
-      if (args.outcome === "retry" && row.attempts >= 8) {
+      if (args.outcome === "retry" && row.attempts >= row.maxAttempts) {
         throw new Error("Inbound event exceeded retry limit; reject it explicitly for audit.");
       }
+      const retryDelayMs = Math.min(60 * 60 * 1000, 1000 * 2 ** Math.min(row.attempts, 12));
       const updated = await db.update(schema.integrationInbox).set({
         state, processedAt: args.outcome === "processed" || args.outcome === "rejected" ? new Date() : null,
+        nextAttemptAt: args.outcome === "retry" ? new Date(Date.now() + retryDelayMs) : null,
         leaseToken: null, leaseExpiresAt: null, error: args.outcome === "processed" ? "" : args.error || args.outcome,
       }).where(and(
         eq(schema.integrationInbox.id, row.id), eq(schema.integrationInbox.state, "processing"),
