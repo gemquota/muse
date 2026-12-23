@@ -1356,12 +1356,12 @@ async function ensureConnectorCatalog(ctx: Ctx) {
     const existingMeta = existing ? parseMeta(existing.meta) : {};
     const inbound = connector.directions.includes("inbound")
       ? connector.capabilities.filter((cap) =>
-          /^(search|read|watch|list|free-busy|lookup|receive|monitor|compare|track)/.test(cap),
+          /^(search|read|watch|list|free-busy|lookup|receive|monitor|compare|track|trigger|subscribe|poll|ingest|import)/.test(cap),
         )
       : [];
     const outbound = connector.directions.includes("outbound")
       ? connector.capabilities.filter((cap) =>
-          /^(draft|send|reply|forward|create|update|edit|publish|purchase|cancel|book|share|append|commit|review|merge|deploy|promote|rollback|refund|charge|schedule|moderate|approve|submit|control|prepare|invite|request|authorise|authorize|notify|trigger|comment|manage)/.test(cap),
+          /^(draft|send|reply|forward|create|update|edit|publish|purchase|cancel|book|share|append|commit|review|merge|deploy|promote|rollback|refund|charge|schedule|moderate|approve|submit|control|prepare|invite|request|authorise|authorize|notify|comment|manage)/.test(cap),
         )
       : [];
     const body = [
