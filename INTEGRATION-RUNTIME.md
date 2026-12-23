@@ -89,9 +89,7 @@ it does not prove that the Space SDK exposes or uses that transaction boundary.
 
 - Public HTTPS ingress, provider signature verification and replay protection.
 - Background worker process, scheduler or queue subscription.
-- Provider-specific outbound adapters or live connector operations.
-- User-facing operation preview/approval UI and approval binding to exact
-  account, destination and payload.
+- Provider-specific outbound adapters and live connector operations.
 - Independent provider-side verification after delivery.
 - Automatic inbox-to-domain projection rules.
 
