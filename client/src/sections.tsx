@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Archive,
   Bookmark,
@@ -369,6 +369,121 @@ const STATUS_FILTERS: Partial<Record<Kind, string[]>> = {
   library: ["saved", "synced", "reading", "done"],
 };
 
+function ConnectorOperationsPanel() {
+  const hub = useHub();
+  const queryClient = useQueryClient();
+  const [evidence, setEvidence] = useState<Record<number, string>>({});
+  const operations = useQuery({
+    queryKey: ["connector-operations"],
+    queryFn: () => api.listConnectorOperations({ limit: 30 }),
+    staleTime: 5000,
+    refetchInterval: 15000,
+  });
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ["connector-operations"] });
+  const approve = useMutation({
+    mutationFn: (args: { id: number; payloadSha256: string }) => api.approveConnectorOperation(args),
+    onSuccess: () => { hub.notice("Operation approved for the exact reviewed payload."); void refresh(); },
+    onError: (error) => hub.notice(error instanceof Error ? error.message : "Approval failed."),
+  });
+  const reject = useMutation({
+    mutationFn: (id: number) => api.rejectConnectorOperation({ id, reason: "Rejected by owner in the connector review panel." }),
+    onSuccess: () => { hub.notice("Connector operation rejected."); void refresh(); },
+    onError: (error) => hub.notice(error instanceof Error ? error.message : "Rejection failed."),
+  });
+  const verify = useMutation({
+    mutationFn: (args: { id: number; evidence: string }) => api.verifyConnectorOperation({
+      id: args.id,
+      observedAt: new Date().toISOString(),
+      evidence: args.evidence,
+    }),
+    onSuccess: () => { hub.notice("Outcome marked verified with timestamped owner evidence."); void refresh(); },
+    onError: (error) => hub.notice(error instanceof Error ? error.message : "Verification failed."),
+  });
+
+  return (
+    <section aria-label="Connector operation approvals" className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3">
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <div>
+          <h3 className="font-display text-sm font-bold text-[var(--text)]">Outbound operation review</h3>
+          <p className="text-xs text-[var(--dim)]">Exact-payload approval. Provider success stays unverified until you record evidence.</p>
+        </div>
+        <button type="button" className={ghostBtn} onClick={() => void operations.refetch()} disabled={operations.isFetching}>
+          {operations.isFetching ? "Refreshing…" : "Refresh"}
+        </button>
+      </div>
+      {operations.isLoading ? (
+        <p className="text-xs text-[var(--dim)]">Loading operation proposals…</p>
+      ) : operations.isError ? (
+        <p role="alert" className="text-xs text-[var(--danger)]">Could not load operation proposals: {operations.error instanceof Error ? operations.error.message : "unknown error"}</p>
+      ) : operations.data.operations.length === 0 ? (
+        <p className="text-xs text-[var(--dim)]">No connector operations have been proposed.</p>
+      ) : (
+        <div className="flex flex-col gap-3">
+          {operations.data.operations.map((operation) => (
+            <article key={operation.id} className="rounded-lg border border-[var(--border)] p-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <strong className="text-sm text-[var(--text)]">{operation.connectorKey} · {operation.operation}</strong>
+                <span className="rounded-full border border-[var(--border)] px-2 py-0.5 text-[10px] uppercase text-[var(--dim)]">{operation.status.replaceAll("_", " ")}</span>
+                <span className="ml-auto text-[10px] uppercase text-[var(--dim)]">Risk: {operation.risk}</span>
+              </div>
+              <p className="mt-1 break-all text-xs text-[var(--dim)]">
+                {operation.accountRef ? `Account: ${operation.accountRef} · ` : ""}{operation.destination ? `Destination: ${operation.destination}` : "No destination supplied"}
+              </p>
+              <details className="mt-2">
+                <summary className="cursor-pointer text-xs font-semibold text-[var(--text)]">Review exact payload</summary>
+                <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-md bg-[var(--bg)] p-2 text-[11px] text-[var(--text)]">{JSON.stringify(operation.payload, null, 2)}</pre>
+              </details>
+              <p className="mt-2 break-all font-mono text-[10px] text-[var(--dim)]">SHA-256: {operation.payloadSha256}</p>
+              {operation.status === "prepared" && (
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button type="button" className={primaryBtn} disabled={approve.isPending || reject.isPending} onClick={() => approve.mutate({ id: operation.id, payloadSha256: operation.payloadSha256 })}>
+                    Approve exact payload
+                  </button>
+                  <button type="button" className={ghostBtn} disabled={approve.isPending || reject.isPending} onClick={() => reject.mutate(operation.id)}>
+                    Reject
+                  </button>
+                </div>
+              )}
+              {operation.status === "approved" && <p className="mt-2 text-xs text-[var(--dim)]">Approved. Waiting for an authorized provider adapter to claim it.</p>}
+              {operation.status === "processing" && <p className="mt-2 text-xs text-[var(--dim)]">Adapter execution is in progress. A timeout is not proof of failure.</p>}
+              {operation.status === "verification_pending" && (
+                <div className="mt-3 flex flex-col gap-2">
+                  <p className="text-xs text-[var(--warning)]">Provider reported success. This is not yet verified.</p>
+                  <textarea
+                    aria-label={`Verification evidence for operation ${operation.id}`}
+                    value={evidence[operation.id] ?? ""}
+                    onChange={(event) => setEvidence((current) => ({ ...current, [operation.id]: event.target.value }))}
+                    placeholder="Record the independent observation, provider receipt or destination state (at least 20 characters)."
+                    rows={3}
+                    className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] p-2 text-sm text-[var(--text)]"
+                  />
+                  <button
+                    type="button"
+                    className={primaryBtn}
+                    disabled={verify.isPending || (evidence[operation.id] ?? "").trim().length < 20}
+                    onClick={() => verify.mutate({ id: operation.id, evidence: (evidence[operation.id] ?? "").trim() })}
+                  >
+                    Verify observed outcome
+                  </button>
+                </div>
+              )}
+              {(operation.status === "failed" || operation.status === "outcome_unknown" || operation.status === "rejected" || operation.status === "cancelled") && operation.outcomeEvidence && (
+                <p className="mt-2 text-xs text-[var(--dim)]">{operation.outcomeEvidence}</p>
+              )}
+              {operation.receipt && Object.keys(operation.receipt).length > 0 && (
+                <details className="mt-2">
+                  <summary className="cursor-pointer text-xs text-[var(--dim)]">Provider receipt</summary>
+                  <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-words text-[10px] text-[var(--dim)]">{JSON.stringify(operation.receipt, null, 2)}</pre>
+                </details>
+              )}
+            </article>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function KindSection({ kind }: { kind: Kind }) {
   const hub = useHub();
   const [filter, setFilter] = useState("");
@@ -710,6 +825,11 @@ export function KindSection({ kind }: { kind: Kind }) {
           renderTile={(t) => <NodeTile node={t.node} w={t.w} h={t.h} view={view} />}
         />
       ),
+        },
+        kind === "connector" && {
+          id: "connector-operations",
+          label: "Outbound operation review",
+          node: <ConnectorOperationsPanel />,
         },
         kind === "connector" && {
           id: "connector-note",
