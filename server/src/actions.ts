@@ -22,7 +22,7 @@ import {
 import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, like, or } from "drizzle-orm";
 import { contracts } from "@space/privileged";
 import * as schema from "./schema";
-import { CATALOG_AS_OF, CONNECTOR_CATALOG, SPACE_CATALOG } from "./catalog";
+import { CATALOG_AS_OF, CONNECTOR_CATALOG, CONNECTOR_CATALOG_VERSION, SPACE_CATALOG } from "./catalog";
 import {
   FILES_SEED_AS_OF,
   FILES_SEED_ENTRIES,
@@ -1411,6 +1411,59 @@ async function upsertExternal(
   return "updated";
 }
 
+// Versioned connector metadata refresh. This adds capability direction and
+// risk metadata without changing a user's live connection status, folders,
+// pins, archives or edited descriptions. Status is only changed by an
+// inventory callback that actually checked the account.
+async function ensureConnectorCatalog(ctx: Ctx) {
+  const meta = await getMeta(ctx);
+  const marker = `connector_catalog_v${CONNECTOR_CATALOG_VERSION}`;
+  if (meta.get(marker) === "1") return;
+  const db = ctx.db<typeof schema>();
+  for (const connector of CONNECTOR_CATALOG) {
+    const [existing] = await db.select().from(schema.nodes).where(
+      and(eq(schema.nodes.kind, "connector"), eq(schema.nodes.externalKey, connector.key)),
+    ).limit(1);
+    const existingMeta = existing ? parseMeta(existing.meta) : {};
+    const inbound = connector.directions.includes("inbound")
+      ? connector.capabilities.filter((cap) =>
+          /^(search|read|watch|list|free-busy|lookup|receive|monitor|compare|track|trigger|subscribe|poll|ingest|import)/.test(cap),
+        )
+      : [];
+    const outbound = connector.directions.includes("outbound")
+      ? connector.capabilities.filter((cap) =>
+          /^(draft|send|reply|forward|create|update|edit|publish|purchase|cancel|book|share|append|commit|review|merge|deploy|promote|rollback|refund|charge|schedule|moderate|approve|submit|control|prepare|invite|request|authorise|authorize|notify|comment|manage)/.test(cap),
+        )
+      : [];
+    const body = [
+      connector.blurb,
+      `Inbound: ${inbound.length ? inbound.join(", ") : "not catalogued"}.`,
+      `Outbound: ${outbound.length ? outbound.join(", ") : "not catalogued"}.`,
+      `Availability: ${connector.availability.replaceAll("-", " ")}; verify in the live account.`,
+      `Risk class: ${connector.risk.replaceAll("-", " ")}.`,
+    ].join("\n");
+    await upsertExternal(ctx, "connector", connector.key, {
+      title: connector.name,
+      body,
+      ...(!existing ? { status: connector.status } : {}),
+      metaPatch: {
+        catalogVersion: CONNECTOR_CATALOG_VERSION,
+        directions: connector.directions,
+        capabilities: connector.capabilities,
+        availability: connector.availability,
+        risk: connector.risk,
+        statusSource: existingMeta.statusSource ?? connector.statusSource,
+        ...(existingMeta.statusAsOf
+          ? { statusAsOf: existingMeta.statusAsOf }
+          : connector.statusSource === "reported-at-build"
+            ? { statusAsOf: "2026-12-22" }
+            : {}),
+      },
+    });
+  }
+  await setMeta(ctx, { [marker]: "1" });
+}
+
 // ---- Files snapshot (read-only v1, idea 226 phase 2) ---------------------
 //
 // The Space runtime is isolated from the VM, so Files is an agent-pushed
@@ -1550,11 +1603,11 @@ async function spawnInventorySync(
     `1. spaces: every Space he has — slug, name, description (leave Court's description blank; its detail stays in Court). Set host to "Dayne" for his own Spaces; for shared/peer Spaces set host to whose side it lives on (e.g. "Gem Quota") and include spaceId when you know it: slug alone is not unique across hosts, and identity is host + space id where known.`,
     `2. chats: his recent Muse chats/side chats, including connection chats with other Muses/people — a stable externalKey per chat (the real chat id whenever you have it; two-way message delivery depends on identifying the exact chat later, so never invent an id — fall back to a slug of the title only when no id exists), title. Cap at the 50 most recent. Skip Court.`,
     `3. goals: his tracked goals — stable externalKey, title, status, and a one-line body if known.`,
-    `4. connectors: each connector you can verify — key (lowercase, hyphenated, e.g. "google-calendar"), status "connected" or "not-connected". Only include ones you actually checked.`,
+    `4. connectors: each connector you can verify — key (lowercase, hyphenated), status "connected" or "not-connected", directions ["inbound","outbound"] as actually supported, capabilities as exact operations you tested/confirmed, and scopes/limits if available. Never infer write permission from read permission. Only report live status after checking it; omit unknowns.`,
     `5. library: saved library items you can enumerate — stable externalKey, title, url if any. Cap at 50.`,
     ``,
     `Then call the saveSync action of the muse space ONCE with arguments shaped exactly like:`,
-    `{"spaces":[{"slug":"...","name":"...","description":"...","host":"...","spaceId":"..."}],"chats":[{"externalKey":"...","title":"..."}],"goals":[{"externalKey":"...","title":"...","status":"active","body":"..."}],"connectors":[{"key":"gmail","status":"connected"}],"library":[{"externalKey":"...","title":"...","url":"..."}]}`,
+    `{"spaces":[{"slug":"...","name":"...","description":"...","host":"...","spaceId":"..."}],"chats":[{"externalKey":"...","title":"..."}],"goals":[{"externalKey":"...","title":"...","status":"active","body":"..."}],"connectors":[{"key":"gmail","status":"connected","directions":["inbound","outbound"],"capabilities":["search","read","draft","send"],"scopeSummary":"read mail; send requires approval","verificationNote":"checked in live connector settings"}],"library":[{"externalKey":"...","title":"...","url":"..."}]}`,
     `Omit any section you could not verify rather than guessing. The hub upserts by slug/externalKey and preserves Dayne's folders, pins and archives, so a full list is safe.`,
   ].join("\n");
   const result = await ctx.agent.spawnTask(task, {
@@ -1618,6 +1671,7 @@ export const Actions = {
     }),
     async handler(ctx) {
       await ensureSeeded(ctx);
+      await ensureConnectorCatalog(ctx);
       await ensureDeduped(ctx);
       await ensureSpaceIdentity(ctx);
       await ensureFilesSeeded(ctx);
@@ -2612,6 +2666,10 @@ export const Actions = {
           z.object({
             key: z.string().min(1).max(120),
             status: z.string().max(40),
+            directions: z.array(z.enum(["inbound", "outbound"])).max(2).optional(),
+            capabilities: z.array(z.string().trim().min(1).max(80)).max(50).optional(),
+            scopeSummary: z.string().max(1000).optional(),
+            verificationNote: z.string().max(1000).optional(),
           }),
         )
         .max(200)
@@ -2635,6 +2693,7 @@ export const Actions = {
     }),
     async handler(ctx, args) {
       await ensureSeeded(ctx);
+      await ensureConnectorCatalog(ctx);
       const db = ctx.db<typeof schema>();
       let added = 0;
       let updated = 0;
@@ -2735,6 +2794,17 @@ export const Actions = {
           await upsertExternal(ctx, "connector", c.key, {
             title: known?.name ?? c.key,
             status: c.status,
+            metaPatch: {
+              ...(c.directions ? { directions: c.directions } : {}),
+              ...(c.capabilities ? { capabilities: c.capabilities } : {}),
+              ...(c.scopeSummary ? { scopeSummary: c.scopeSummary } : {}),
+              ...(c.verificationNote ? { verificationNote: c.verificationNote } : {}),
+              statusSource: "agent-inventory",
+              statusAsOf: new Date().toISOString().slice(0, 10),
+              ...(c.status === "connected" || c.status === "not-connected"
+                ? { lastVerifiedAt: new Date().toISOString() }
+                : {}),
+            },
           }),
         );
         const [row] = await db
