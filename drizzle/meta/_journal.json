@@ -78,6 +78,13 @@
       "when": 1798070400000,
       "tag": "0011_central_integration_outbox",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1798156800000,
+      "tag": "0012_integration_inbox",
+      "breakpoints": true
     }
   ]
 }
