@@ -19,7 +19,7 @@ import {
   type ActionsModule,
   type Ctx,
 } from "@hatch/space-sdk";
-import { and, asc, desc, eq, gt, inArray, isNull, lte, like, or } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, like, or } from "drizzle-orm";
 import { contracts } from "@space/privileged";
 import * as schema from "./schema";
 import { CATALOG_AS_OF, CONNECTOR_CATALOG, SPACE_CATALOG } from "./catalog";
@@ -5758,8 +5758,15 @@ export const Actions = {
       requireAgentAuthority(ctx);
       const db = ctx.db<typeof schema>();
       const now = new Date();
+      await db.update(schema.integrationOutbox).set({ state: "dead_letter", leaseToken: null, leaseExpiresAt: null, lastError: "retry limit exceeded" }).where(and(
+        gte(schema.integrationOutbox.attempts, schema.integrationOutbox.maxAttempts),
+        or(
+          and(eq(schema.integrationOutbox.state, "pending"), or(isNull(schema.integrationOutbox.nextAttemptAt), lte(schema.integrationOutbox.nextAttemptAt, now))),
+          and(eq(schema.integrationOutbox.state, "processing"), lte(schema.integrationOutbox.leaseExpiresAt, now)),
+        ),
+      ));
       const candidates = await db.select().from(schema.integrationOutbox)
-        .where(or(
+        .where(and(lt(schema.integrationOutbox.attempts, schema.integrationOutbox.maxAttempts), or(
           and(
             eq(schema.integrationOutbox.state, "pending"),
             or(isNull(schema.integrationOutbox.nextAttemptAt), lte(schema.integrationOutbox.nextAttemptAt, now)),
@@ -5768,7 +5775,7 @@ export const Actions = {
             eq(schema.integrationOutbox.state, "processing"),
             lte(schema.integrationOutbox.leaseExpiresAt, now),
           ),
-        ))
+        )))
         .orderBy(asc(schema.integrationOutbox.createdAt), asc(schema.integrationOutbox.id))
         .limit(args.limit);
       const events = [];
@@ -5782,6 +5789,7 @@ export const Actions = {
           leaseExpiresAt,
         }).where(and(
           eq(schema.integrationOutbox.id, candidate.id),
+          lt(schema.integrationOutbox.attempts, schema.integrationOutbox.maxAttempts),
           or(
             and(
               eq(schema.integrationOutbox.state, "pending"),
@@ -5920,9 +5928,19 @@ export const Actions = {
       requireAgentAuthority(ctx);
       const db = ctx.db<typeof schema>();
       const now = new Date();
-      const candidates = await db.select().from(schema.integrationInbox).where(or(
-        and(eq(schema.integrationInbox.state, "received"), or(isNull(schema.integrationInbox.nextAttemptAt), lte(schema.integrationInbox.nextAttemptAt, now))),
-        and(eq(schema.integrationInbox.state, "processing"), lte(schema.integrationInbox.leaseExpiresAt, now)),
+      await db.update(schema.integrationInbox).set({ state: "rejected", processedAt: now, leaseToken: null, leaseExpiresAt: null, error: "retry limit exceeded" }).where(and(
+        gte(schema.integrationInbox.attempts, schema.integrationInbox.maxAttempts),
+        or(
+          and(eq(schema.integrationInbox.state, "received"), or(isNull(schema.integrationInbox.nextAttemptAt), lte(schema.integrationInbox.nextAttemptAt, now))),
+          and(eq(schema.integrationInbox.state, "processing"), lte(schema.integrationInbox.leaseExpiresAt, now)),
+        ),
+      ));
+      const candidates = await db.select().from(schema.integrationInbox).where(and(
+        lt(schema.integrationInbox.attempts, schema.integrationInbox.maxAttempts),
+        or(
+          and(eq(schema.integrationInbox.state, "received"), or(isNull(schema.integrationInbox.nextAttemptAt), lte(schema.integrationInbox.nextAttemptAt, now))),
+          and(eq(schema.integrationInbox.state, "processing"), lte(schema.integrationInbox.leaseExpiresAt, now)),
+        ),
       )).orderBy(asc(schema.integrationInbox.receivedAt), asc(schema.integrationInbox.id)).limit(args.limit);
       const events = [];
       for (const candidate of candidates) {
@@ -5932,6 +5950,7 @@ export const Actions = {
           state: "processing", attempts: candidate.attempts + 1, leaseToken, leaseExpiresAt,
         }).where(and(
           eq(schema.integrationInbox.id, candidate.id),
+          lt(schema.integrationInbox.attempts, schema.integrationInbox.maxAttempts),
           or(
             and(eq(schema.integrationInbox.state, "received"), or(isNull(schema.integrationInbox.nextAttemptAt), lte(schema.integrationInbox.nextAttemptAt, now))),
             and(eq(schema.integrationInbox.state, "processing"), lte(schema.integrationInbox.leaseExpiresAt, now)),
@@ -5963,15 +5982,13 @@ export const Actions = {
       if (!row || row.state !== "processing" || row.leaseToken !== args.leaseToken || !row.leaseExpiresAt || row.leaseExpiresAt.getTime() <= Date.now()) {
         throw new Error("Inbound event lease is missing, expired or superseded.");
       }
-      const state = args.outcome === "retry" ? "received" : args.outcome;
-      if (args.outcome === "retry" && row.attempts >= row.maxAttempts) {
-        throw new Error("Inbound event exceeded retry limit; reject it explicitly for audit.");
-      }
+      const retryExhausted = args.outcome === "retry" && row.attempts >= row.maxAttempts;
+      const state = args.outcome === "retry" ? (retryExhausted ? "rejected" : "received") : args.outcome;
       const retryDelayMs = Math.min(60 * 60 * 1000, 1000 * 2 ** Math.min(row.attempts, 12));
       const updated = await db.update(schema.integrationInbox).set({
-        state, processedAt: args.outcome === "processed" || args.outcome === "rejected" ? new Date() : null,
-        nextAttemptAt: args.outcome === "retry" ? new Date(Date.now() + retryDelayMs) : null,
-        leaseToken: null, leaseExpiresAt: null, error: args.outcome === "processed" ? "" : args.error || args.outcome,
+        state, processedAt: args.outcome === "processed" || args.outcome === "rejected" || retryExhausted ? new Date() : null,
+        nextAttemptAt: args.outcome === "retry" && !retryExhausted ? new Date(Date.now() + retryDelayMs) : null,
+        leaseToken: null, leaseExpiresAt: null, error: args.outcome === "processed" ? "" : retryExhausted ? "retry limit exceeded" : args.error || args.outcome,
       }).where(and(
         eq(schema.integrationInbox.id, row.id), eq(schema.integrationInbox.state, "processing"),
         eq(schema.integrationInbox.leaseToken, args.leaseToken),
