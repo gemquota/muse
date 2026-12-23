@@ -53,3 +53,50 @@ prepareConnectorOperation
 - The owner-provided verification evidence is auditable but not cryptographic
   proof of external state.
 - No automatic scheduler, public webhook or network transport is introduced.
+
+## WW Gemini Web review adapter
+
+WW's maintained runtime uses an authenticated Google Gemini Web session
+(`__Secure-1PSID` cookie) through its existing `WWClient`; it does not need
+a paid Gemini API key. The WW-side draft endpoint is:
+
+`POST /api/v1/providers/gemini/review`
+
+Request headers: `X-API-Key`, `Content-Type: application/json`.
+
+Request body:
+
+```json
+{
+  "prompt": "Adversarially review this implementation for correctness and security.",
+  "session_name": "muse-pr-review",
+  "conversation_id": null
+}
+```
+
+The endpoint calls Gemini Web directly and bypasses WW's local tool loop. It
+does not expose WW workspace, shell, Git or RAB tools. Response fields include
+`provider`, `response`, `session_name` and `conversation_id`.
+
+### Muse connection path
+
+1. Merge/deploy the WW endpoint change and verify it on the device.
+2. Keep WW bound to loopback. Put it behind a private HTTPS tunnel with access
+   controls and rate limits; never expose the device API directly.
+3. In Muse, create a Custom Connector for the tunneled HTTPS endpoint and
+   store the WW API key in Muse's Secure Credentials Store, not in a prompt,
+   Space row or repository.
+4. Give the connector only the review operation. Treat sending repository
+   context to Gemini as an external data-sharing action and use the operation
+   approval record to bind approval to the exact prompt payload.
+5. Record the Gemini response as an untrusted reviewer report. Compare it
+   against the code and tests; do not let it directly approve or execute code.
+
+Meta documents Custom Connectors and the Secure Credentials Store, but also
+states that Meta does not review custom connectors. Review the connector's
+permissions and provider privacy terms before connecting it:
+https://www.meta.com/en-gb/help/superintelligence/1687253048996149/
+
+The WW route is currently a draft PR, not deployed. Muse's custom connector
+must be configured by the user in the Muse app. This repository does not
+create it, inject the key or establish a tunnel.
