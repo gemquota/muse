@@ -84,6 +84,8 @@ does not expose WW workspace, shell, Git or RAB tools. Response fields include
 
 ### Muse connection path
 
+The importable OpenAPI 3.0 definition is [integrations/ww-gemini-review.openapi.yaml](integrations/ww-gemini-review.openapi.yaml). Replace its placeholder server URL with the private HTTPS tunnel host before creating the Custom Connector; add the WW API key through Muse's Secure Credentials Store, not by editing the spec.
+
 1. Merge/deploy the WW endpoint change and verify it on the device.
 2. Keep WW bound to loopback. Put it behind a private HTTPS tunnel with access
    controls and rate limits; never expose the device API directly.
