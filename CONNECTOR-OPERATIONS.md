@@ -9,7 +9,7 @@ by these actions.
 \`\`\`text
 prepareConnectorOperation
   -> prepared (immutable canonical payload + payload SHA-256 + full-operation approval digest)
-  -> owner reviews connector, account, destination, risk, exact payload
+  -> owner reviews connector, account, destination, permission scope, risk, exact payload
   -> approveConnectorOperation (must supply the displayed digest)
   -> approved (approval digest is persisted)
   -> claimConnectorOperations (authorized adapter worker, leased)
@@ -23,7 +23,7 @@ prepareConnectorOperation
 
 ## Safety and invariants
 
-- Every operation is proposed first. No direct execution action exists.
+- Every operation is proposed first. No unapproved direct execution path exists.
 - Approval is owner-only and bound to a SHA-256 digest over the complete
   operation envelope: connector, operation, account, destination, permission
   scope, risk and payload hash. Reusing an operation key with any different
@@ -46,7 +46,7 @@ prepareConnectorOperation
 ## Current limitations
 
 - The Connectors section now renders a review panel with connector, account,
-  destination, risk, exact payload and SHA-256 digest. The owner can approve
+  destination, permission scope, risk, exact payload, payload hash and full\n  operation digest. The owner can approve
   or reject prepared proposals and submit timestamped outcome evidence for
   verification. It is not a provider adapter or live execution surface.
 - No provider-specific adapter is included. \`claimConnectorOperations\` is
