@@ -1523,11 +1523,11 @@ async function spawnInventorySync(
     `1. spaces: every Space he has — slug, name, description (leave Court's description blank; its detail stays in Court). Set host to "Dayne" for his own Spaces; for shared/peer Spaces set host to whose side it lives on (e.g. "Gem Quota") and include spaceId when you know it: slug alone is not unique across hosts, and identity is host + space id where known.`,
     `2. chats: his recent Muse chats/side chats, including connection chats with other Muses/people — a stable externalKey per chat (the real chat id whenever you have it; two-way message delivery depends on identifying the exact chat later, so never invent an id — fall back to a slug of the title only when no id exists), title. Cap at the 50 most recent. Skip Court.`,
     `3. goals: his tracked goals — stable externalKey, title, status, and a one-line body if known.`,
-    `4. connectors: each connector you can verify — key (lowercase, hyphenated, e.g. "google-calendar"), status "connected" or "not-connected". Only include ones you actually checked.`,
+    `4. connectors: each connector you can verify — key (lowercase, hyphenated), status "connected" or "not-connected", directions ["inbound","outbound"] as actually supported, capabilities as exact operations you tested/confirmed, and scopes/limits if available. Never infer write permission from read permission. Only report live status after checking it; omit unknowns.`,
     `5. library: saved library items you can enumerate — stable externalKey, title, url if any. Cap at 50.`,
     ``,
     `Then call the saveSync action of the muse space ONCE with arguments shaped exactly like:`,
-    `{"spaces":[{"slug":"...","name":"...","description":"...","host":"...","spaceId":"..."}],"chats":[{"externalKey":"...","title":"..."}],"goals":[{"externalKey":"...","title":"...","status":"active","body":"..."}],"connectors":[{"key":"gmail","status":"connected"}],"library":[{"externalKey":"...","title":"...","url":"..."}]}`,
+    `{"spaces":[{"slug":"...","name":"...","description":"...","host":"...","spaceId":"..."}],"chats":[{"externalKey":"...","title":"..."}],"goals":[{"externalKey":"...","title":"...","status":"active","body":"..."}],"connectors":[{"key":"gmail","status":"connected","directions":["inbound","outbound"],"capabilities":["search","read","draft","send"],"scopeSummary":"read mail; send requires approval","verificationNote":"checked in live connector settings"}],"library":[{"externalKey":"...","title":"...","url":"..."}]}`,
     `Omit any section you could not verify rather than guessing. The hub upserts by slug/externalKey and preserves Dayne's folders, pins and archives, so a full list is safe.`,
   ].join("\n");
   const result = await ctx.agent.spawnTask(task, {
@@ -1591,6 +1591,7 @@ export const Actions = {
     }),
     async handler(ctx) {
       await ensureSeeded(ctx);
+      await ensureConnectorCatalog(ctx);
       await ensureDeduped(ctx);
       await ensureSpaceIdentity(ctx);
       await ensureFilesSeeded(ctx);
