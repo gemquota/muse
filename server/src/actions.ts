@@ -19,7 +19,7 @@ import {
   type ActionsModule,
   type Ctx,
 } from "@hatch/space-sdk";
-import { and, asc, desc, eq, inArray, like } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, lte, like, or } from "drizzle-orm";
 import { contracts } from "@space/privileged";
 import * as schema from "./schema";
 import { CATALOG_AS_OF, CONNECTOR_CATALOG, SPACE_CATALOG } from "./catalog";
@@ -407,6 +407,38 @@ function gangTaskDocument(row: typeof schema.workItems.$inferSelect) {
       verification_status: work.verificationStatus,
     },
   };
+}
+
+async function enqueueIntegrationEvent(
+  ctx: Ctx,
+  args: {
+    eventType: string;
+    aggregateType: string;
+    aggregateId: string;
+    idempotencyKey: string;
+    payload: Record<string, unknown>;
+    correlationId?: string;
+  },
+): Promise<void> {
+  const payloadJson = stableJson(args.payload);
+  if (payloadJson.length > 64_000) {
+    throw new Error("Integration event payload exceeds 64000 characters.");
+  }
+  const db = ctx.db<typeof schema>();
+  await db.insert(schema.integrationOutbox).values({
+    eventId: crypto.randomUUID(),
+    eventType: args.eventType,
+    schemaVersion: "1",
+    aggregateType: args.aggregateType,
+    aggregateId: args.aggregateId,
+    correlationId: args.correlationId ?? "",
+    idempotencyKey: args.idempotencyKey,
+    payloadJson,
+    state: "pending",
+    attempts: 0,
+    maxAttempts: 8,
+    lastError: "",
+  }).onConflictDoNothing();
 }
 
 function stableJson(value: unknown): string {
@@ -5362,6 +5394,13 @@ export const Actions = {
       const [row] = await db.select().from(schema.workItems)
         .where(eq(schema.workItems.id, id)).limit(1);
       if (!row) throw new Error("Queued Gang task could not be read back.");
+      await enqueueIntegrationEvent(ctx, {
+        eventType: "work.queued",
+        aggregateType: "work_item",
+        aggregateId: String(row.id),
+        idempotencyKey: `work:${taskId}:queued`,
+        payload: { workId: row.id, workKey, taskId, status: row.status, dispatchStatus: row.dispatchStatus },
+      });
       ctx.invalidateQueries();
       return {
         ok: true,
@@ -5578,6 +5617,24 @@ export const Actions = {
       });
       const [row] = await db.select().from(schema.workItems)
         .where(eq(schema.workItems.id, id)).limit(1);
+      if (row) {
+        await enqueueIntegrationEvent(ctx, {
+          eventType: "work.updated",
+          aggregateType: "work_item",
+          aggregateId: String(row.id),
+          idempotencyKey: `work:${args.workKey}:updated:${row.updatedAt.getTime()}`,
+          payload: {
+            workId: row.id,
+            workKey: args.workKey,
+            taskId: row.taskId ?? null,
+            status: row.status,
+            executorStatus: row.executorStatus,
+            verificationStatus: row.verificationStatus,
+            dispatchStatus: row.dispatchStatus,
+            progress: row.progress,
+          },
+        });
+      }
       ctx.invalidateQueries();
       return {
         id,
@@ -5669,6 +5726,251 @@ export const Actions = {
       await db.delete(schema.workItems).where(eq(schema.workItems.id, args.id));
       ctx.invalidateQueries();
       return { ok: true };
+    },
+  }),
+
+  // Pull-based outbox worker contract. This is not an automatic background
+  // process: an authorized worker must poll this action and deliver through
+  // a real adapter, then report the provider receipt here.
+  claimIntegrationOutbox: defineAction({
+    description: "Claims due outbound integration events with bounded leases. Returns minimized event envelopes; it does not itself send them.",
+    request: z.object({
+      limit: z.number().int().min(1).max(25).default(10),
+      leaseSeconds: z.number().int().min(15).max(900).default(120),
+    }),
+    response: z.object({
+      events: z.array(z.object({
+        eventId: z.string(),
+        eventType: z.string(),
+        schemaVersion: z.string(),
+        aggregateType: z.string(),
+        aggregateId: z.string(),
+        correlationId: z.string(),
+        idempotencyKey: z.string(),
+        payload: z.record(z.string(), z.unknown()),
+        attempts: z.number(),
+        maxAttempts: z.number(),
+        leaseToken: z.string(),
+        leaseExpiresAt: z.string(),
+      })),
+    }),
+    async handler(ctx, args) {
+      requireAgentAuthority(ctx);
+      const db = ctx.db<typeof schema>();
+      const now = new Date();
+      const candidates = await db.select().from(schema.integrationOutbox)
+        .where(or(
+          and(
+            eq(schema.integrationOutbox.state, "pending"),
+            or(isNull(schema.integrationOutbox.nextAttemptAt), lte(schema.integrationOutbox.nextAttemptAt, now)),
+          ),
+          and(
+            eq(schema.integrationOutbox.state, "processing"),
+            lte(schema.integrationOutbox.leaseExpiresAt, now),
+          ),
+        ))
+        .orderBy(asc(schema.integrationOutbox.createdAt), asc(schema.integrationOutbox.id))
+        .limit(args.limit);
+      const events = [];
+      for (const candidate of candidates) {
+        const leaseToken = crypto.randomUUID();
+        const leaseExpiresAt = new Date(now.getTime() + args.leaseSeconds * 1000);
+        const claimed = await db.update(schema.integrationOutbox).set({
+          state: "processing",
+          attempts: candidate.attempts + 1,
+          leaseToken,
+          leaseExpiresAt,
+        }).where(and(
+          eq(schema.integrationOutbox.id, candidate.id),
+          or(
+            and(
+              eq(schema.integrationOutbox.state, "pending"),
+              or(isNull(schema.integrationOutbox.nextAttemptAt), lte(schema.integrationOutbox.nextAttemptAt, now)),
+            ),
+            and(
+              eq(schema.integrationOutbox.state, "processing"),
+              lte(schema.integrationOutbox.leaseExpiresAt, now),
+            ),
+          ),
+        )).returning();
+        const row = claimed[0];
+        if (!row) continue;
+        events.push({
+          eventId: row.eventId,
+          eventType: row.eventType,
+          schemaVersion: row.schemaVersion,
+          aggregateType: row.aggregateType,
+          aggregateId: row.aggregateId,
+          correlationId: row.correlationId,
+          idempotencyKey: row.idempotencyKey,
+          payload: parseJsonObject(row.payloadJson),
+          attempts: row.attempts,
+          maxAttempts: row.maxAttempts,
+          leaseToken,
+          leaseExpiresAt: leaseExpiresAt.toISOString(),
+        });
+      }
+      return { events };
+    },
+  }),
+
+  completeIntegrationDelivery: defineAction({
+    description: "Records an outbound adapter result against the exact active lease. Retries use bounded exponential backoff; expired leases can be reclaimed.",
+    request: z.object({
+      eventId: z.string().min(1).max(200),
+      leaseToken: z.string().min(1).max(200),
+      outcome: z.enum(["delivered", "retry", "permanent_failure"]),
+      error: z.string().max(2000).default(""),
+    }),
+    response: z.object({ ok: z.boolean(), state: z.enum(schema.INTEGRATION_OUTBOX_STATES) }),
+    async handler(ctx, args) {
+      requireAgentAuthority(ctx);
+      const db = ctx.db<typeof schema>();
+      const [row] = await db.select().from(schema.integrationOutbox)
+        .where(eq(schema.integrationOutbox.eventId, args.eventId)).limit(1);
+      if (!row) throw new Error("Integration event not found.");
+      if (row.state !== "processing" || row.leaseToken !== args.leaseToken) {
+        throw new Error("Lease is no longer active; stale delivery receipts are rejected.");
+      }
+      const now = new Date();
+      let state: schema.IntegrationOutboxState;
+      let nextAttemptAt: Date | null = null;
+      let deliveredAt: Date | null = null;
+      if (args.outcome === "delivered") {
+        state = "delivered";
+        deliveredAt = now;
+      } else if (args.outcome === "permanent_failure" || row.attempts >= row.maxAttempts) {
+        state = "dead_letter";
+      } else {
+        state = "pending";
+        const delayMs = Math.min(60 * 60 * 1000, 1000 * 2 ** Math.min(row.attempts, 12));
+        nextAttemptAt = new Date(now.getTime() + delayMs);
+      }
+      const updated = await db.update(schema.integrationOutbox).set({
+        state,
+        nextAttemptAt,
+        deliveredAt,
+        leaseToken: null,
+        leaseExpiresAt: null,
+        lastError: args.outcome === "delivered" ? "" : args.error || args.outcome,
+      }).where(and(
+        eq(schema.integrationOutbox.id, row.id),
+        eq(schema.integrationOutbox.state, "processing"),
+        eq(schema.integrationOutbox.leaseToken, args.leaseToken),
+      )).returning({ id: schema.integrationOutbox.id });
+      if (!updated.length) throw new Error("Lease changed while recording delivery receipt.");
+      return { ok: true, state };
+    },
+  }),
+
+  // Ingress is intentionally an authenticated internal action, not a public
+  // webhook. A provider-facing adapter must verify its signature/secret and
+  // replay window before forwarding a normalized, minimized envelope here.
+  ingestIntegrationEvent: defineAction({
+    description: "Stores a normalized inbound provider event once. Only trusted, authorized ingress adapters may call this; this action is not a public webhook endpoint.",
+    request: z.object({
+      source: z.string().trim().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/),
+      providerEventId: z.string().trim().min(1).max(200),
+      eventType: z.string().trim().min(1).max(160),
+      schemaVersion: z.string().trim().min(1).max(32).default("1"),
+      payload: z.record(z.string(), z.unknown()),
+    }),
+    response: z.object({ id: z.number(), duplicate: z.boolean(), state: z.enum(["received", "processing", "processed", "rejected"]) }),
+    async handler(ctx, args) {
+      requireAgentAuthority(ctx);
+      const payloadJson = stableJson(args.payload);
+      if (payloadJson.length > 64_000) throw new Error("Inbound event payload exceeds 64000 characters.");
+      if (/(access.?token|refresh.?token|password|secret|otp|one.?time.?code|card.?number|cvv)/i.test(payloadJson)) {
+        throw new Error("Inbound event contains a prohibited credential or payment-data field.");
+      }
+      const db = ctx.db<typeof schema>();
+      await db.insert(schema.integrationInbox).values({
+        source: args.source,
+        providerEventId: args.providerEventId,
+        eventType: args.eventType,
+        schemaVersion: args.schemaVersion,
+        payloadJson,
+        state: "received",
+        attempts: 0,
+        error: "",
+      }).onConflictDoNothing();
+      const [row] = await db.select().from(schema.integrationInbox).where(and(
+        eq(schema.integrationInbox.source, args.source),
+        eq(schema.integrationInbox.providerEventId, args.providerEventId),
+      )).limit(1);
+      if (!row) throw new Error("Inbound event could not be persisted.");
+      return { id: row.id, duplicate: row.eventType !== args.eventType || row.payloadJson !== payloadJson || row.state !== "received", state: row.state };
+    },
+  }),
+
+  claimIntegrationInbox: defineAction({
+    description: "Claims normalized inbound events for an authorized consumer with bounded leases. Event payloads remain untrusted data.",
+    request: z.object({ limit: z.number().int().min(1).max(25).default(10), leaseSeconds: z.number().int().min(15).max(900).default(120) }),
+    response: z.object({ events: z.array(z.object({
+      id: z.number(), source: z.string(), providerEventId: z.string(), eventType: z.string(),
+      schemaVersion: z.string(), payload: z.record(z.string(), z.unknown()), attempts: z.number(),
+      leaseToken: z.string(), leaseExpiresAt: z.string(),
+    })) }),
+    async handler(ctx, args) {
+      requireAgentAuthority(ctx);
+      const db = ctx.db<typeof schema>();
+      const now = new Date();
+      const candidates = await db.select().from(schema.integrationInbox).where(or(
+        eq(schema.integrationInbox.state, "received"),
+        and(eq(schema.integrationInbox.state, "processing"), lte(schema.integrationInbox.leaseExpiresAt, now)),
+      )).orderBy(asc(schema.integrationInbox.receivedAt), asc(schema.integrationInbox.id)).limit(args.limit);
+      const events = [];
+      for (const candidate of candidates) {
+        const leaseToken = crypto.randomUUID();
+        const leaseExpiresAt = new Date(now.getTime() + args.leaseSeconds * 1000);
+        const claimed = await db.update(schema.integrationInbox).set({
+          state: "processing", attempts: candidate.attempts + 1, leaseToken, leaseExpiresAt,
+        }).where(and(
+          eq(schema.integrationInbox.id, candidate.id),
+          or(
+            eq(schema.integrationInbox.state, "received"),
+            and(eq(schema.integrationInbox.state, "processing"), lte(schema.integrationInbox.leaseExpiresAt, now)),
+          ),
+        )).returning();
+        const row = claimed[0];
+        if (!row) continue;
+        events.push({
+          id: row.id, source: row.source, providerEventId: row.providerEventId, eventType: row.eventType,
+          schemaVersion: row.schemaVersion, payload: parseJsonObject(row.payloadJson), attempts: row.attempts,
+          leaseToken, leaseExpiresAt: leaseExpiresAt.toISOString(),
+        });
+      }
+      return { events };
+    },
+  }),
+
+  completeIntegrationInbox: defineAction({
+    description: "Acknowledges or rejects an inbound event against its active lease. Retry returns it to the received queue; stale leases cannot complete it.",
+    request: z.object({
+      id: z.number().int(), leaseToken: z.string().min(1).max(200),
+      outcome: z.enum(["processed", "retry", "rejected"]), error: z.string().max(2000).default(""),
+    }),
+    response: z.object({ ok: z.boolean(), state: z.enum(["received", "processing", "processed", "rejected"]) }),
+    async handler(ctx, args) {
+      requireAgentAuthority(ctx);
+      const db = ctx.db<typeof schema>();
+      const [row] = await db.select().from(schema.integrationInbox).where(eq(schema.integrationInbox.id, args.id)).limit(1);
+      if (!row || row.state !== "processing" || row.leaseToken !== args.leaseToken) {
+        throw new Error("Inbound event lease is missing, expired or superseded.");
+      }
+      const state = args.outcome === "retry" ? "received" : args.outcome;
+      if (args.outcome === "retry" && row.attempts >= 8) {
+        throw new Error("Inbound event exceeded retry limit; reject it explicitly for audit.");
+      }
+      const updated = await db.update(schema.integrationInbox).set({
+        state, processedAt: args.outcome === "processed" || args.outcome === "rejected" ? new Date() : null,
+        leaseToken: null, leaseExpiresAt: null, error: args.outcome === "processed" ? "" : args.error || args.outcome,
+      }).where(and(
+        eq(schema.integrationInbox.id, row.id), eq(schema.integrationInbox.state, "processing"),
+        eq(schema.integrationInbox.leaseToken, args.leaseToken),
+      )).returning({ id: schema.integrationInbox.id });
+      if (!updated.length) throw new Error("Inbound lease changed while acknowledging event.");
+      return { ok: true, state };
     },
   }),
 
