@@ -97,25 +97,27 @@ describe("Central integration persistence migration", () => {
     db.close();
   });
 
-  test("rolls back the outbox row when its surrounding transaction fails", () => {
+  test("rolls back both source and outbox writes in a SQLite transaction", () => {
     const db = migratedDb();
+    db.exec("CREATE TABLE source_work (id TEXT PRIMARY KEY, status TEXT NOT NULL)");
     const writeThenFail = db.transaction(() => {
+      db.query("INSERT INTO source_work (id, status) VALUES (?, ?)").run("task-rollback", "queued");
       db.query(
         `INSERT INTO integration_outbox
           (event_id, event_type, aggregate_type, aggregate_id, idempotency_key, payload_json, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         "evt-rollback", "muse.work.created", "work_item",
-        "wake:task-rollback", "muse:wake:task-rollback:created", "{}", Date.now(),
+        "task-rollback", "muse:task-rollback:created", "{}", Date.now(),
       );
-      throw new Error("simulate source write failure");
+      throw new Error("simulate failure after both writes");
     });
 
-    expect(() => writeThenFail()).toThrow("simulate source write failure");
-    const row = db
-      .query("SELECT event_id FROM integration_outbox WHERE event_id = ?")
-      .get("evt-rollback");
-    expect(row ?? null).toBeNull();
+    expect(() => writeThenFail()).toThrow("simulate failure after both writes");
+    const source = db.query("SELECT id FROM source_work WHERE id = ?").get("task-rollback");
+    const event = db.query("SELECT event_id FROM integration_outbox WHERE event_id = ?").get("evt-rollback");
+    expect(source ?? null).toBeNull();
+    expect(event ?? null).toBeNull();
     db.close();
   });
 });
