@@ -1360,7 +1360,7 @@ async function ensureConnectorCatalog(ctx: Ctx) {
       : [];
     const outbound = connector.directions.includes("outbound")
       ? connector.capabilities.filter((cap) =>
-          /^(draft|send|reply|forward|create|update|edit|publish|purchase|cancel|book|share|append|commit|review|merge|deploy|promote|rollback|refund|charge|schedule|moderate|approve|submit|control)/.test(cap),
+          /^(draft|send|reply|forward|create|update|edit|publish|purchase|cancel|book|share|append|commit|review|merge|deploy|promote|rollback|refund|charge|schedule|moderate|approve|submit|control|prepare|invite|request|authorise|authorize)/.test(cap),
         )
       : [];
     const body = [
