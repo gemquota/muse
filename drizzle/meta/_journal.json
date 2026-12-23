@@ -85,6 +85,13 @@
       "when": 1798156800000,
       "tag": "0012_integration_inbox",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1798243200000,
+      "tag": "0013_connector_operations",
+      "breakpoints": true
     }
   ]
 }
