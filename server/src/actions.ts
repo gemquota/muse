@@ -6118,22 +6118,26 @@ export const Actions = {
       const db = ctx.db<typeof schema>();
       const [row] = await db.select().from(schema.connectorOperations).where(eq(schema.connectorOperations.id, args.id)).limit(1);
       if (!row) throw new Error("Connector operation proposal not found.");
-      if (row.status !== "prepared") throw new Error("Only a prepared operation can be approved.");
+      if (row.status !== "prepared" && row.status !== "approved") throw new Error("Only a prepared operation can be approved.");
       if (row.expiresAt.getTime() <= Date.now()) throw new Error("Connector operation proposal has expired.");
       const actualHash = await sha256Hex(stableJson(parseJsonObject(row.payloadJson)));
-      if (actualHash !== row.payloadSha256 || args.payloadSha256 !== actualHash) {
+      if (actualHash !== row.payloadSha256 || args.payloadSha256 !== actualHash ||
+          (row.status === "approved" && row.approvedPayloadSha256 !== actualHash)) {
         throw new Error("Payload changed or approval digest does not match; refusing approval.");
       }
-      const now = new Date();
-      const updated = await db.update(schema.connectorOperations).set({
-        status: "approved", approvedPayloadSha256: actualHash, approvedAt: now,
-        approvedBy: "owner", updatedAt: now,
-      }).where(and(
-        eq(schema.connectorOperations.id, row.id),
-        eq(schema.connectorOperations.status, "prepared"),
-        eq(schema.connectorOperations.payloadSha256, actualHash),
-      )).returning({ id: schema.connectorOperations.id });
-      if (!updated.length) throw new Error("Operation changed while approval was being recorded.");
+      if (row.status === "prepared") {
+        const now = new Date();
+        const updated = await db.update(schema.connectorOperations).set({
+          status: "approved", approvedPayloadSha256: actualHash, approvedAt: now,
+          approvedBy: "owner", updatedAt: now,
+        }).where(and(
+          eq(schema.connectorOperations.id, row.id),
+          eq(schema.connectorOperations.status, "prepared"),
+          eq(schema.connectorOperations.payloadSha256, actualHash),
+        )).returning({ id: schema.connectorOperations.id });
+        if (!updated.length) throw new Error("Operation changed while approval was being recorded.");
+      }
+      // Safe to retry: the outbox idempotency key makes the wake hint unique.
       await enqueueIntegrationEvent(ctx, {
         eventType: "connector.operation.approved",
         aggregateType: "connector_operation",
