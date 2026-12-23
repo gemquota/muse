@@ -6026,12 +6026,12 @@ export const Actions = {
   }),
 
   prepareConnectorOperation: defineAction({
-    description: "Creates an immutable outbound connector operation proposal. It cannot execute until the owner approves the exact payload hash.",
+    description: "Creates an immutable outbound connector operation proposal. It cannot execute until the owner approves the full operation-envelope digest.",
     request: z.object({
       operationKey: z.string().trim().min(1).max(200),
       connectorKey: z.string().trim().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/),
       operation: z.string().trim().min(1).max(120),
-      accountRef: z.string().trim().max(200).default(""),
+      accountRef: z.string().trim().min(1).max(200),
       destination: z.string().trim().min(1).max(500),
       permissionScope: z.string().trim().min(1).max(160),
       risk: z.enum(["low", "medium", "high", "critical"]),
@@ -6120,7 +6120,7 @@ export const Actions = {
   }),
 
   approveConnectorOperation: defineAction({
-    description: "Owner approval for one prepared connector operation, bound to the exact SHA-256 payload digest shown in the review UI.",
+    description: "Owner approval for one prepared connector operation, bound to the full operation-envelope digest shown in the review UI.",
     request: z.object({ id: z.number().int(), approvalDigest: z.string().regex(/^[a-f0-9]{64}$/) }),
     response: z.object({ ok: z.boolean(), status: z.enum(schema.CONNECTOR_OPERATION_STATES), approvalDigest: z.string() }),
     async handler(ctx, args) {
@@ -6179,7 +6179,7 @@ export const Actions = {
   }),
 
   claimConnectorOperations: defineAction({
-    description: "Claims owner-approved connector operations for a provider adapter. Rechecks the approved payload hash before returning the exact payload.",
+    description: "Claims owner-approved connector operations for a provider adapter. Rechecks the full approved operation digest before returning the exact payload.",
     request: z.object({
       limit: z.number().int().min(1).max(10).default(3),
       leaseSeconds: z.number().int().min(15).max(900).default(120),
