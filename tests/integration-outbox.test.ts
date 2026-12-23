@@ -86,7 +86,7 @@ describe("Central integration persistence migration", () => {
     const row = db
       .query("SELECT event_id FROM integration_outbox WHERE event_id = ?")
       .get("evt-rollback");
-    expect(row).toBeNull();
+    expect(row ?? null).toBeNull();
     db.close();
   });
 });
