@@ -411,10 +411,12 @@ function ConnectorOperationsPanel() {
           {operations.isFetching ? "Refreshing…" : "Refresh"}
         </button>
       </div>
-      {operations.isLoading ? (
+      {operations.isPending ? (
         <p className="text-xs text-[var(--dim)]">Loading operation proposals…</p>
       ) : operations.isError ? (
-        <p role="alert" className="text-xs text-[var(--danger)]">Could not load operation proposals: {operations.error instanceof Error ? operations.error.message : "unknown error"}</p>
+        <p role="alert" className="text-xs text-red-400">Could not load operation proposals: {operations.error instanceof Error ? operations.error.message : "unknown error"}</p>
+      ) : !operations.data ? (
+        <p className="text-xs text-[var(--dim)]">No operation data returned.</p>
       ) : operations.data.operations.length === 0 ? (
         <p className="text-xs text-[var(--dim)]">No connector operations have been proposed.</p>
       ) : (
@@ -448,7 +450,7 @@ function ConnectorOperationsPanel() {
               {operation.status === "processing" && <p className="mt-2 text-xs text-[var(--dim)]">Adapter execution is in progress. A timeout is not proof of failure.</p>}
               {operation.status === "verification_pending" && (
                 <div className="mt-3 flex flex-col gap-2">
-                  <p className="text-xs text-[var(--warning)]">Provider reported success. This is not yet verified.</p>
+                  <p className="text-xs text-amber-400">Provider reported success. This is not yet verified.</p>
                   <textarea
                     aria-label={`Verification evidence for operation ${operation.id}`}
                     value={evidence[operation.id] ?? ""}
