@@ -1,4 +1,4 @@
-openapi: 3.1.0
+openapi: 3.0.3
 info:
   title: WW Gemini Web Review
   version: 1.0.0
@@ -41,7 +41,8 @@ paths:
                   pattern: '^[A-Za-z0-9._:-]+$'
                   default: muse-review
                 conversation_id:
-                  type: [string, "null"]
+                  type: string
+                  nullable: true
                   maxLength: 256
                   description: Optional. Must match the active conversation for this review session.
       responses:
@@ -59,16 +60,17 @@ paths:
                 properties:
                   status:
                     type: string
-                    const: ok
+                    enum: [ok]
                   provider:
                     type: string
-                    const: gemini-web-session
+                    enum: [gemini-web-session]
                   response:
                     type: string
                   session_name:
                     type: string
                   conversation_id:
-                    type: [string, "null"]
+                    type: string
+                    nullable: true
         "401":
           description: Missing or invalid WW API key
         "409":
