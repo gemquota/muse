@@ -1,0 +1,31 @@
+name: Muse integration validation
+
+on:
+  pull_request:
+    paths:
+      - "server/src/actions.ts"
+      - "server/src/schema.ts"
+      - "drizzle/**"
+      - "tests/integration-outbox.test.ts"
+      - "tests/connector-operations.test.ts"
+      - ".github/workflows/integration-validation.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  integration-validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Install Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.10"
+      - name: Parse Space action bundle without resolving host-only imports
+        run: bun build server/src/actions.ts --target=bun --external '*' --outfile=/tmp/muse-actions.js
+      - name: Run integration persistence tests
+        run: bun test tests/integration-outbox.test.ts tests/connector-operations.test.ts
