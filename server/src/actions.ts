@@ -5541,7 +5541,7 @@ export const Actions = {
   reconcileGangOutbox: defineAction({
     description: "Repairs missing work.queued outbox events for recent Gang wake records. Safe to call repeatedly; existing idempotency keys are preserved.",
     request: z.object({ limit: z.number().int().min(1).max(100).default(50) }),
-    response: z.object({ scanned: z.number(), repaired: z.number() }),
+    response: z.object({ scanned: z.number(), ensured: z.number() }),
     async handler(ctx, args) {
       requireAgentAuthority(ctx);
       const db = ctx.db<typeof schema>();
@@ -5549,7 +5549,7 @@ export const Actions = {
         .where(eq(schema.workItems.source, "gang-wake"))
         .orderBy(desc(schema.workItems.createdAt), desc(schema.workItems.id))
         .limit(args.limit);
-      let repaired = 0;
+      let ensured = 0;
       for (const row of rows) {
         if (!row.taskId || !row.externalKey || !row.instructions) continue;
         const dispatch = parseJsonObject(row.dispatchPayloadJson);
@@ -5567,9 +5567,9 @@ export const Actions = {
             dispatchStatus: row.dispatchStatus,
           },
         });
-        repaired += 1;
+        ensured += 1;
       }
-      return { scanned: rows.length, repaired };
+      return { scanned: rows.length, ensured };
     },
   }),
 
