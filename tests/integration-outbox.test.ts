@@ -85,6 +85,8 @@ describe("Central integration persistence migration", () => {
     expect(names.has("lease_token")).toBe(true);
     expect(names.has("lease_expires_at")).toBe(true);
     expect(names.has("attempts")).toBe(true);
+    expect(names.has("max_attempts")).toBe(true);
+    expect(names.has("next_attempt_at")).toBe(true);
     const indexes = db.query("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'integration_inbox_%'").all() as Array<{ name: string }>;
     const indexNames = new Set(indexes.map((row) => row.name));
     expect(indexNames.has("integration_inbox_source_event_idx")).toBe(true);
