@@ -1,6 +1,15 @@
 name: Muse integration validation
 
 on:
+  push:
+    branches: ["feat/muse-integration-stack"]
+    paths:
+      - "server/src/actions.ts"
+      - "server/src/schema.ts"
+      - "drizzle/**"
+      - "tests/integration-outbox.test.ts"
+      - "tests/connector-operations.test.ts"
+      - ".github/workflows/integration-validation.yml"
   pull_request:
     paths:
       - "server/src/actions.ts"
