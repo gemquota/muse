@@ -2721,7 +2721,6 @@ export const Actions = {
         tally(
           await upsertExternal(ctx, "connector", c.key, {
             title: known?.name ?? c.key,
-            body: known?.blurb,
             status: c.status,
             metaPatch: {
               ...(c.directions ? { directions: c.directions } : {}),
