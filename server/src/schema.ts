@@ -308,6 +308,7 @@ export const integrationLinks = sqliteTable(
 
 export const INTEGRATION_OUTBOX_STATES = [
   "pending",
+  "processing",
   "delivered",
   "dead_letter",
 ] as const;
@@ -334,6 +335,9 @@ export const integrationOutbox = sqliteTable(
       .notNull()
       .default("pending"),
     attempts: integer("attempts").notNull().default(0),
+    maxAttempts: integer("max_attempts").notNull().default(8),
+    leaseToken: text("lease_token"),
+    leaseExpiresAt: integer("lease_expires_at", { mode: "timestamp_ms" }),
     nextAttemptAt: integer("next_attempt_at", { mode: "timestamp_ms" }),
     lastError: text("last_error").notNull().default(""),
     createdAt: integer("created_at", { mode: "timestamp_ms" })
