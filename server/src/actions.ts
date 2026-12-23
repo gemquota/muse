@@ -2620,7 +2620,7 @@ export const Actions = {
       markedMissing: z.number(),
     }),
     async handler(ctx, args) {
-      await ensureSeeded(ctx);
+      await ensureSeeded(ctx);\n      await ensureConnectorCatalog(ctx);
       const db = ctx.db<typeof schema>();
       let added = 0;
       let updated = 0;
