@@ -30,9 +30,9 @@ prepareConnectorOperation
 - Payloads are bounded to 32 KB and obvious credential/payment fields are
   rejected. Provider receipts are bounded separately.
 - Approval expires after 24 hours. Execution claims have bounded leases and
-  attempts; an expired execution lease after the retry limit becomes
+  attempts with exponential retry backoff; an expired execution lease after the retry limit becomes
   \`outcome_unknown\`, not a fabricated failure.
-- The executor must re-read the operation through the claim action. The
+- Transient adapter failures can return the operation to the approved queue with\n  bounded backoff. The executor must re-read the operation through the claim action. The
   \`connector.operation.approved\` outbox event is a wake hint, not authority
   to execute; a rejected/cancelled operation must never be run from a stale
   notification.
