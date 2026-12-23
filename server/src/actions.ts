@@ -22,7 +22,7 @@ import {
 import { and, asc, desc, eq, inArray, like } from "drizzle-orm";
 import { contracts } from "@space/privileged";
 import * as schema from "./schema";
-import { CATALOG_AS_OF, CONNECTOR_CATALOG, SPACE_CATALOG } from "./catalog";
+import { CATALOG_AS_OF, CONNECTOR_CATALOG, CONNECTOR_CATALOG_VERSION, SPACE_CATALOG } from "./catalog";
 import {
   FILES_SEED_AS_OF,
   FILES_SEED_ENTRIES,
@@ -1346,7 +1346,8 @@ async function upsertExternal(
 // inventory callback that actually checked the account.
 async function ensureConnectorCatalog(ctx: Ctx) {
   const meta = await getMeta(ctx);
-  if (meta.get("connector_catalog_v2") === "1") return;
+  const marker = `connector_catalog_v${CONNECTOR_CATALOG_VERSION}`;
+  if (meta.get(marker) === "1") return;
   const db = ctx.db<typeof schema>();
   for (const connector of CONNECTOR_CATALOG) {
     const [existing] = await db.select().from(schema.nodes).where(
@@ -1360,7 +1361,7 @@ async function ensureConnectorCatalog(ctx: Ctx) {
       : [];
     const outbound = connector.directions.includes("outbound")
       ? connector.capabilities.filter((cap) =>
-          /^(draft|send|reply|forward|create|update|edit|publish|purchase|cancel|book|share|append|commit|review|merge|deploy|promote|rollback|refund|charge|schedule|moderate|approve|submit|control|prepare|invite|request|authorise|authorize)/.test(cap),
+          /^(draft|send|reply|forward|create|update|edit|publish|purchase|cancel|book|share|append|commit|review|merge|deploy|promote|rollback|refund|charge|schedule|moderate|approve|submit|control|prepare|invite|request|authorise|authorize|notify|trigger|comment|manage)/.test(cap),
         )
       : [];
     const body = [
@@ -1375,7 +1376,7 @@ async function ensureConnectorCatalog(ctx: Ctx) {
       body,
       ...(!existing ? { status: connector.status } : {}),
       metaPatch: {
-        catalogVersion: 2,
+        catalogVersion: CONNECTOR_CATALOG_VERSION,
         directions: connector.directions,
         capabilities: connector.capabilities,
         availability: connector.availability,
@@ -1389,7 +1390,7 @@ async function ensureConnectorCatalog(ctx: Ctx) {
       },
     });
   }
-  await setMeta(ctx, { connector_catalog_v2: "1" });
+  await setMeta(ctx, { [marker]: "1" });
 }
 
 // ---- Files snapshot (read-only v1, idea 226 phase 2) ---------------------
