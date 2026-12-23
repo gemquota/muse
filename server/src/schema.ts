@@ -365,3 +365,39 @@ export const meta = sqliteTable("meta", {
   key: text("key").primaryKey(),
   value: text("value").notNull(),
 });
+
+
+// Normalized inbound event ledger. Provider signatures must be verified by
+// the ingress adapter before this action is called; this table is not a
+// public webhook authentication mechanism. Raw payloads are bounded and
+// must not contain credentials, tokens, OTPs or payment data.
+export const integrationInbox = sqliteTable(
+  "integration_inbox",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    source: text("source").notNull(),
+    providerEventId: text("provider_event_id").notNull(),
+    eventType: text("event_type").notNull(),
+    schemaVersion: text("schema_version").notNull().default("1"),
+    payloadJson: text("payload_json").notNull().default("{}"),
+    receivedAt: integer("received_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    processedAt: integer("processed_at", { mode: "timestamp_ms" }),
+    state: text("state", { enum: ["received", "processing", "processed", "rejected"] })
+      .notNull()
+      .default("received"),
+    error: text("error").notNull().default(""),
+  },
+  (table) => [
+    uniqueIndex("integration_inbox_source_event_idx").on(
+      table.source,
+      table.providerEventId,
+    ),
+    index("integration_inbox_state_received_idx").on(
+      table.state,
+      table.receivedAt,
+      table.id,
+    ),
+  ],
+);
