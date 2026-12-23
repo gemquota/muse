@@ -5,6 +5,9 @@
 
 export const CATALOG_AS_OF = "2026-12-22";
 
+// Bump when connector definitions or their derived node metadata change.
+export const CONNECTOR_CATALOG_VERSION = 4;
+
 export const SPACE_CATALOG: Array<{ slug: string; name: string; description: string }> = [
   { slug: "3d-vs-4d-organisms", name: "3D vs 4D Organisms", description: "A phone-first comparison of 3D and 4D soft organisms from the Life in Higher Dimensions preprint, with a verdict on the reported speed edge." },
   { slug: "about-dayne", name: "About Dayne", description: "" },
@@ -53,34 +56,69 @@ export const SPACE_CATALOG: Array<{ slug: string; name: string; description: str
 // 2026-12-22 (connected flags as reported then); it is labelled with that
 // date in the UI, is user-editable, and agent sync can refresh it. No
 // live connector-status API is reachable from inside an artifact.
-export const CONNECTOR_CATALOG: Array<{ key: string; name: string; blurb: string; status: string }> = [
-  { key: "gmail", name: "Gmail", blurb: "Search, read, draft and send email", status: "connected" },
-  { key: "google-calendar", name: "Google Calendar", blurb: "Calendars, events and free/busy", status: "connected" },
-  { key: "google-drive", name: "Google Drive", blurb: "Files and folders in Drive", status: "connected" },
-  { key: "google-docs", name: "Google Docs", blurb: "Documents and notes", status: "connected" },
-  { key: "google-sheets", name: "Google Sheets", blurb: "Spreadsheets and tabs", status: "connected" },
-  { key: "google-forms", name: "Google Forms", blurb: "Surveys and responses", status: "connected" },
-  { key: "github", name: "GitHub", blurb: "Repos, issues and pull requests", status: "connected" },
-  { key: "vercel", name: "Vercel", blurb: "Deployments, projects and domains", status: "connected" },
-  { key: "zapier", name: "Zapier", blurb: "Automations across connected apps", status: "connected" },
-  { key: "facebook", name: "Facebook", blurb: "Posts, groups, Pages and Marketplace", status: "connected" },
-  { key: "instagram", name: "Instagram", blurb: "Posts, reels, stories and insights", status: "connected" },
-  { key: "threads", name: "Threads", blurb: "Threads posts and feeds", status: "unknown" },
-  { key: "messenger", name: "Messenger", blurb: "Personal Messenger threads", status: "unknown" },
-  { key: "spotify", name: "Spotify", blurb: "Music, playlists and playback", status: "unknown" },
-  { key: "duffel", name: "Duffel", blurb: "Flights, stays and rental cars", status: "unknown" },
-  { key: "flightaware", name: "FlightAware", blurb: "Live flight status and tracks", status: "unknown" },
-  { key: "ticketmaster", name: "Ticketmaster", blurb: "Events, tickets and seats", status: "unknown" },
-  { key: "places", name: "Places Search", blurb: "Places, hours, ratings and reviews", status: "unknown" },
-  { key: "shopify", name: "Shopify", blurb: "Store, products and orders", status: "unknown" },
-  { key: "stripe", name: "Stripe", blurb: "Customers, payments and subscriptions", status: "unknown" },
-  { key: "1password", name: "1Password", blurb: "Saved logins for sign-in", status: "unknown" },
-  { key: "tailscale", name: "Tailscale", blurb: "Private network reachability", status: "unknown" },
-  { key: "health-connect", name: "Health Connect", blurb: "Android health metrics and sleep", status: "unknown" },
-  { key: "apple-health", name: "Apple Health", blurb: "iPhone health metrics and workouts", status: "unknown" },
-  { key: "meta-ads", name: "Meta Business Manager", blurb: "Pages, ad accounts and campaigns", status: "unknown" },
-  { key: "meta-ai", name: "Meta AI", blurb: "Meta AI chats and files", status: "unknown" },
-  { key: "shop-pay", name: "Shop Pay", blurb: "Wallet checkout", status: "unknown" },
-  { key: "ucp", name: "UCP", blurb: "Catalog checkout and orders", status: "unknown" },
-  { key: "shopping-search", name: "Shopping search", blurb: "Product catalog across merchants", status: "unknown" },
+export const CONNECTOR_CATALOG: Array<{
+  key: string;
+  name: string;
+  blurb: string;
+  status: string;
+  directions: Array<"inbound" | "outbound">;
+  capabilities: string[];
+  availability: "account-dependent" | "announced-au" | "announced-au-small-business" | "candidate";
+  risk: "read" | "reversible-write" | "external-communication" | "financial";
+  statusSource: "reported-at-build" | "not-verified";
+}> = [
+  // Existing connection flags came from the owner's 2026-12-22 build
+  // context. They are historical reports, not a live credential check.
+  { key: "gmail", name: "Gmail", blurb: "Email, threads, labels and drafts", status: "connected", directions: ["inbound", "outbound"], capabilities: ["search", "read", "watch", "draft", "send", "reply", "forward"], availability: "account-dependent", risk: "external-communication", statusSource: "reported-at-build" },
+  { key: "google-calendar", name: "Google Calendar", blurb: "Events, availability and scheduling", status: "connected", directions: ["inbound", "outbound"], capabilities: ["read-events", "free-busy", "watch-changes", "create-event", "update-event", "cancel-event", "invite-attendees"], availability: "account-dependent", risk: "external-communication", statusSource: "reported-at-build" },
+  { key: "google-drive", name: "Google Drive", blurb: "Files, folders and shared documents", status: "connected", directions: ["inbound", "outbound"], capabilities: ["search", "read", "list", "create-file", "update-file", "share"], availability: "account-dependent", risk: "reversible-write", statusSource: "reported-at-build" },
+  { key: "google-docs", name: "Google Docs", blurb: "Documents and collaborative notes", status: "connected", directions: ["inbound", "outbound"], capabilities: ["read", "search", "create-document", "edit-document", "comment"], availability: "account-dependent", risk: "reversible-write", statusSource: "reported-at-build" },
+  { key: "google-sheets", name: "Google Sheets", blurb: "Spreadsheets, ranges and structured data", status: "connected", directions: ["inbound", "outbound"], capabilities: ["read-range", "search", "append-rows", "update-cells", "create-sheet"], availability: "account-dependent", risk: "reversible-write", statusSource: "reported-at-build" },
+  { key: "google-forms", name: "Google Forms", blurb: "Forms, questions and response data", status: "connected", directions: ["inbound", "outbound"], capabilities: ["read-form", "read-responses", "create-form", "edit-form", "submit-response"], availability: "account-dependent", risk: "external-communication", statusSource: "reported-at-build" },
+  { key: "github", name: "GitHub", blurb: "Repositories, issues, pull requests and CI", status: "connected", directions: ["inbound", "outbound"], capabilities: ["read-repository", "watch-push", "watch-pull-request", "read-checks", "create-issue", "create-branch", "commit", "review-pr", "merge-pr"], availability: "account-dependent", risk: "reversible-write", statusSource: "reported-at-build" },
+  { key: "vercel", name: "Vercel", blurb: "Projects, deployments, domains and runtime health", status: "connected", directions: ["inbound", "outbound"], capabilities: ["read-project", "read-deployment", "read-logs", "deploy-preview", "promote", "rollback"], availability: "account-dependent", risk: "reversible-write", statusSource: "reported-at-build" },
+  { key: "zapier", name: "Zapier", blurb: "Cross-app triggers and automation actions", status: "connected", directions: ["inbound", "outbound"], capabilities: ["trigger", "lookup", "create", "update", "notify"], availability: "account-dependent", risk: "external-communication", statusSource: "reported-at-build" },
+  { key: "facebook", name: "Facebook", blurb: "Pages, groups, saved content and posts", status: "connected", directions: ["inbound", "outbound"], capabilities: ["read-page", "read-saved-content", "read-insights", "draft-post", "publish-post", "moderate"], availability: "account-dependent", risk: "external-communication", statusSource: "reported-at-build" },
+  { key: "instagram", name: "Instagram", blurb: "Saved Reels, posts, messages and professional insights", status: "connected", directions: ["inbound", "outbound"], capabilities: ["read-saved-content", "read-insights", "read-messages", "draft-caption", "publish-content", "reply"], availability: "account-dependent", risk: "external-communication", statusSource: "reported-at-build" },
+  { key: "threads", name: "Threads", blurb: "Posts, replies and feed context", status: "unknown", directions: ["inbound", "outbound"], capabilities: ["read-feed", "read-posts", "draft-post", "publish-post", "reply"], availability: "account-dependent", risk: "external-communication", statusSource: "not-verified" },
+  { key: "whatsapp", name: "WhatsApp", blurb: "Messages and trusted-person coordination", status: "unknown", directions: ["inbound", "outbound"], capabilities: ["read-permitted-messages", "draft-message", "send-message", "share-task"], availability: "account-dependent", risk: "external-communication", statusSource: "not-verified" },
+  { key: "messenger", name: "Messenger", blurb: "Personal and page conversations", status: "unknown", directions: ["inbound", "outbound"], capabilities: ["read-permitted-messages", "draft-message", "send-message", "share-task"], availability: "account-dependent", risk: "external-communication", statusSource: "not-verified" },
+  { key: "opentable", name: "OpenTable", blurb: "Restaurant discovery and reservations", status: "unknown", directions: ["inbound", "outbound"], capabilities: ["search-restaurants", "read-availability", "create-reservation", "cancel-reservation"], availability: "account-dependent", risk: "financial", statusSource: "not-verified" },
+  { key: "canva", name: "Canva", blurb: "Visual design, presentations and branded content", status: "unknown", directions: ["inbound", "outbound"], capabilities: ["read-designs", "create-design", "edit-design", "export-design"], availability: "announced-au", risk: "reversible-write", statusSource: "not-verified" },
+  { key: "domain", name: "Domain", blurb: "Australian property listings and market research", status: "unknown", directions: ["inbound"], capabilities: ["search-listings", "read-listing", "monitor-listing"], availability: "announced-au", risk: "read", statusSource: "not-verified" },
+  { key: "realestate-com-au", name: "realestate.com.au", blurb: "Australian property listings and saved searches", status: "unknown", directions: ["inbound"], capabilities: ["search-listings", "read-listing", "monitor-listing"], availability: "announced-au", risk: "read", statusSource: "not-verified" },
+  { key: "kogan", name: "Kogan", blurb: "Electronics, appliances and shopping", status: "unknown", directions: ["inbound", "outbound"], capabilities: ["search-products", "compare-prices", "track-price", "prepare-order", "purchase"], availability: "announced-au", risk: "financial", statusSource: "not-verified" },
+  { key: "mecca", name: "MECCA", blurb: "Beauty products and shopping", status: "unknown", directions: ["inbound", "outbound"], capabilities: ["search-products", "compare-products", "prepare-order", "purchase"], availability: "announced-au", risk: "financial", statusSource: "not-verified" },
+  { key: "officeworks", name: "Officeworks", blurb: "Office, school and technology products", status: "unknown", directions: ["inbound", "outbound"], capabilities: ["search-products", "compare-prices", "prepare-order", "purchase"], availability: "announced-au", risk: "financial", statusSource: "not-verified" },
+  { key: "sweat", name: "SWEAT", blurb: "Fitness plans and training progress", status: "unknown", directions: ["inbound", "outbound"], capabilities: ["read-plans", "read-progress", "update-plan"], availability: "announced-au", risk: "reversible-write", statusSource: "not-verified" },
+  { key: "shopback", name: "ShopBack", blurb: "Cashback, rewards and shopping comparisons", status: "unknown", directions: ["inbound"], capabilities: ["search-offers", "compare-rewards", "track-offer"], availability: "announced-au", risk: "read", statusSource: "not-verified" },
+  { key: "ticketek", name: "Ticketek", blurb: "Australian events, tickets and bookings", status: "unknown", directions: ["inbound", "outbound"], capabilities: ["search-events", "read-availability", "prepare-booking", "purchase"], availability: "announced-au", risk: "financial", statusSource: "not-verified" },
+  { key: "shopify", name: "Shopify", blurb: "Store catalogue, orders and fulfilment", status: "unknown", directions: ["inbound", "outbound"], capabilities: ["read-products", "read-orders", "read-inventory", "update-products", "manage-orders"], availability: "announced-au-small-business", risk: "reversible-write", statusSource: "not-verified" },
+  { key: "xero", name: "Xero", blurb: "Accounting, invoices and business finances", status: "unknown", directions: ["inbound", "outbound"], capabilities: ["read-invoices", "read-transactions", "read-reports", "create-invoice", "reconcile"], availability: "announced-au-small-business", risk: "financial", statusSource: "not-verified" },
+  { key: "adobe", name: "Adobe", blurb: "Creative assets and document workflows", status: "unknown", directions: ["inbound", "outbound"], capabilities: ["read-assets", "create-asset", "edit-asset", "export-asset"], availability: "announced-au-small-business", risk: "reversible-write", statusSource: "not-verified" },
+  { key: "hootsuite", name: "Hootsuite", blurb: "Social publishing and performance management", status: "unknown", directions: ["inbound", "outbound"], capabilities: ["read-analytics", "draft-post", "schedule-post", "publish-post", "moderate"], availability: "announced-au-small-business", risk: "external-communication", statusSource: "not-verified" },
+  { key: "hubspot", name: "HubSpot", blurb: "CRM, contacts, deals and customer service", status: "unknown", directions: ["inbound", "outbound"], capabilities: ["read-contacts", "read-deals", "read-tickets", "create-contact", "update-deal", "send-followup"], availability: "announced-au-small-business", risk: "external-communication", statusSource: "not-verified" },
+  { key: "gusto", name: "Gusto", blurb: "Payroll and people operations", status: "unknown", directions: ["inbound", "outbound"], capabilities: ["read-payroll-summary", "read-team", "prepare-payroll-change"], availability: "announced-au-small-business", risk: "financial", statusSource: "not-verified" },
+  { key: "zendesk", name: "Zendesk", blurb: "Support tickets and customer communications", status: "unknown", directions: ["inbound", "outbound"], capabilities: ["read-tickets", "read-customer-history", "draft-reply", "send-reply", "update-ticket"], availability: "announced-au-small-business", risk: "external-communication", statusSource: "not-verified" },
+  { key: "spotify", name: "Spotify", blurb: "Music library, playlists and playback", status: "unknown", directions: ["inbound", "outbound"], capabilities: ["search", "read-playlists", "create-playlist", "control-playback"], availability: "candidate", risk: "reversible-write", statusSource: "not-verified" },
+  { key: "duffel", name: "Duffel", blurb: "Flights, stays and rental cars", status: "unknown", directions: ["inbound", "outbound"], capabilities: ["search-travel", "compare-options", "prepare-booking", "book", "cancel"], availability: "candidate", risk: "financial", statusSource: "not-verified" },
+  { key: "flightaware", name: "FlightAware", blurb: "Live flight status and tracks", status: "unknown", directions: ["inbound"], capabilities: ["search-flight", "watch-flight", "read-status"], availability: "candidate", risk: "read", statusSource: "not-verified" },
+  { key: "ticketmaster", name: "Ticketmaster", blurb: "Events, tickets and availability", status: "unknown", directions: ["inbound", "outbound"], capabilities: ["search-events", "read-availability", "prepare-booking", "purchase"], availability: "candidate", risk: "financial", statusSource: "not-verified" },
+  { key: "places", name: "Places Search", blurb: "Places, opening hours, ratings and reviews", status: "unknown", directions: ["inbound"], capabilities: ["search-places", "read-details", "read-reviews"], availability: "candidate", risk: "read", statusSource: "not-verified" },
+  { key: "stripe", name: "Stripe", blurb: "Customers, invoices, payments and subscriptions", status: "unknown", directions: ["inbound", "outbound"], capabilities: ["read-customers", "read-invoices", "read-subscriptions", "create-invoice", "refund", "charge"], availability: "candidate", risk: "financial", statusSource: "not-verified" },
+  { key: "1password", name: "1Password", blurb: "Credential references for approved sign-in flows", status: "unknown", directions: ["inbound"], capabilities: ["lookup-credential-reference"], availability: "candidate", risk: "read", statusSource: "not-verified" },
+  { key: "tailscale", name: "Tailscale", blurb: "Private network device and service reachability", status: "unknown", directions: ["inbound", "outbound"], capabilities: ["read-device-status", "read-network-status", "approve-device"], availability: "candidate", risk: "reversible-write", statusSource: "not-verified" },
+  { key: "health-connect", name: "Health Connect", blurb: "Android activity, sleep and health metrics", status: "unknown", directions: ["inbound"], capabilities: ["read-activity", "read-sleep", "read-health-metrics"], availability: "candidate", risk: "read", statusSource: "not-verified" },
+  { key: "apple-health", name: "Apple Health", blurb: "iPhone health metrics and workouts", status: "unknown", directions: ["inbound"], capabilities: ["read-activity", "read-sleep", "read-health-metrics"], availability: "candidate", risk: "read", statusSource: "not-verified" },
+  { key: "meta-ads", name: "Meta Business Manager", blurb: "Pages, ad accounts, campaigns and insights", status: "unknown", directions: ["inbound", "outbound"], capabilities: ["read-insights", "read-campaigns", "draft-campaign", "update-campaign", "publish-ad"], availability: "announced-au-small-business", risk: "financial", statusSource: "not-verified" },
+  { key: "meta-ai", name: "Meta AI", blurb: "Meta AI conversations and generated files", status: "unknown", directions: ["inbound", "outbound"], capabilities: ["read-permitted-chats", "send-message", "import-file", "export-file"], availability: "candidate", risk: "external-communication", statusSource: "not-verified" },
+  { key: "muse-network", name: "Muse Network", blurb: "Trusted peer Muses and shared workspaces", status: "unknown", directions: ["inbound", "outbound"], capabilities: ["receive-task", "send-task", "share-context", "receive-result", "request-approval"], availability: "account-dependent", risk: "external-communication", statusSource: "not-verified" },
+  { key: "openai", name: "OpenAI Responses API", blurb: "Programmatic model review, structured output and remote MCP tools; separate from the ChatGPT app subscription", status: "unknown", directions: ["inbound", "outbound"], capabilities: ["request-review", "receive-review", "structured-output", "remote-mcp-tools"], availability: "api-key-required", risk: "external-communication", statusSource: "not-verified" },
+  { key: "google-gemini", name: "Gemini Developer API", blurb: "Google AI Studio / Gemini API key route with function calling; separate from WW Gemini Web cookies", status: "unknown", directions: ["inbound", "outbound"], capabilities: ["request-review", "receive-review", "function-calling", "mcp-adapter"], availability: "api-key-required", risk: "external-communication", statusSource: "not-verified" },
+  { key: "ww-gemini-web", name: "WW Gemini Web Session", blurb: "Device-hosted Gemini Web Chat via authenticated WW API and Google session cookies; no Gemini API key", status: "unknown", directions: ["inbound", "outbound"], capabilities: ["request-review", "receive-review", "stream-response"], availability: "local-bridge-required", risk: "external-communication", statusSource: "not-verified" },
+  { key: "google-antigravity-cli", name: "Google Antigravity CLI", blurb: "Local agent runtime with skills, hooks, subagents and extensions", status: "unknown", directions: ["inbound", "outbound"], capabilities: ["run-agent", "lifecycle-hooks", "load-skills", "mcp-tools", "subagents"], availability: "local-cli-required", risk: "workspace-execution", statusSource: "not-verified" },
+  { key: "shop-pay", name: "Shop Pay", blurb: "Wallet checkout and payment authorisation", status: "unknown", directions: ["inbound", "outbound"], capabilities: ["read-checkout-status", "prepare-checkout", "authorise-payment"], availability: "candidate", risk: "financial", statusSource: "not-verified" },
+  { key: "ucp", name: "UCP", blurb: "Universal commerce catalogue and checkout protocol", status: "unknown", directions: ["inbound", "outbound"], capabilities: ["read-catalogue", "prepare-checkout", "submit-order"], availability: "candidate", risk: "financial", statusSource: "not-verified" },
+  { key: "shopping-search", name: "Shopping search", blurb: "Cross-merchant product discovery and comparison", status: "unknown", directions: ["inbound"], capabilities: ["search-products", "compare-products", "track-price"], availability: "candidate", risk: "read", statusSource: "not-verified" },
 ];
+
