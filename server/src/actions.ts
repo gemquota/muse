@@ -5910,8 +5910,8 @@ export const Actions = {
     response: z.object({ id: z.number(), duplicate: z.boolean(), state: z.enum(["received", "processing", "processed", "rejected"]) }),
     async handler(ctx, args) {
       requireAgentAuthority(ctx);
-      if (!args.accountRef.trim() || !args.destination.trim()) {
-        throw new Error("Connector operation proposals require an explicit account reference and destination.");
+      if (!args.accountRef.trim() || !args.destination.trim() || !args.permissionScope.trim()) {
+        throw new Error("Connector operation proposals require an explicit account reference, destination and permission scope.");
       }
       const payloadJson = stableJson(args.payload);
       if (payloadJson.length > 64_000) throw new Error("Inbound event payload exceeds 64000 characters.");
@@ -6032,11 +6032,12 @@ export const Actions = {
       connectorKey: z.string().trim().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/),
       operation: z.string().trim().min(1).max(120),
       accountRef: z.string().trim().max(200).default(""),
-      destination: z.string().trim().max(500).default(""),
+      destination: z.string().trim().min(1).max(500),
+      permissionScope: z.string().trim().min(1).max(160),
       risk: z.enum(["low", "medium", "high", "critical"]),
       payload: z.record(z.string(), z.unknown()),
     }),
-    response: z.object({ id: z.number(), status: z.enum(schema.CONNECTOR_OPERATION_STATES), payloadSha256: z.string(), duplicate: z.boolean(), expiresAt: z.string() }),
+    response: z.object({ id: z.number(), status: z.enum(schema.CONNECTOR_OPERATION_STATES), payloadSha256: z.string(), approvalDigest: z.string(), duplicate: z.boolean(), expiresAt: z.string() }),
     async handler(ctx, args) {
       requireAgentAuthority(ctx);
       const payloadJson = stableJson(args.payload);
@@ -6045,15 +6046,16 @@ export const Actions = {
         throw new Error("Connector operation payload contains prohibited credentials or payment data.");
       }
       const payloadSha256 = await sha256Hex(payloadJson);
+      const approvalDigest = await sha256Hex(stableJson({ connectorKey: args.connectorKey, operation: args.operation, accountRef: args.accountRef, destination: args.destination, permissionScope: args.permissionScope, risk: args.risk, payloadSha256 }));
       const db = ctx.db<typeof schema>();
       const [existing] = await db.select().from(schema.connectorOperations)
         .where(eq(schema.connectorOperations.operationKey, args.operationKey)).limit(1);
       if (existing) {
         if (existing.payloadSha256 !== payloadSha256 || existing.connectorKey !== args.connectorKey || existing.operation !== args.operation ||
-            existing.accountRef !== args.accountRef || existing.destination !== args.destination || existing.risk !== args.risk) {
+            existing.accountRef !== args.accountRef || existing.destination !== args.destination || existing.permissionScope !== args.permissionScope || existing.risk !== args.risk) {
           throw new Error("Operation key already exists with a different connector, destination or payload.");
         }
-        return { id: existing.id, status: existing.status, payloadSha256: existing.payloadSha256, duplicate: true, expiresAt: existing.expiresAt.toISOString() };
+        return { id: existing.id, status: existing.status, payloadSha256: existing.payloadSha256, approvalDigest: existing.approvalDigest, duplicate: true, expiresAt: existing.expiresAt.toISOString() };
       }
       const now = new Date();
       const expiresAt = new Date(now.getTime() + 24 * 60 * 60 * 1000);
@@ -6063,9 +6065,11 @@ export const Actions = {
         operation: args.operation,
         accountRef: args.accountRef,
         destination: args.destination,
+        permissionScope: args.permissionScope,
         risk: args.risk,
         payloadJson,
         payloadSha256,
+        approvalDigest,
         status: "prepared",
         attempts: 0,
         maxAttempts: 5,
@@ -6076,12 +6080,12 @@ export const Actions = {
       const [row] = await db.select().from(schema.connectorOperations)
         .where(eq(schema.connectorOperations.operationKey, args.operationKey)).limit(1);
       if (!row) throw new Error("Connector operation proposal could not be persisted.");
-      if (!inserted.length && (row.payloadSha256 !== payloadSha256 || row.connectorKey !== args.connectorKey ||
+      if (!inserted.length && (row.payloadSha256 !== payloadSha256 || row.approvalDigest !== approvalDigest || row.connectorKey !== args.connectorKey ||
           row.operation !== args.operation || row.accountRef !== args.accountRef ||
-          row.destination !== args.destination || row.risk !== args.risk)) {
+          row.destination !== args.destination || row.permissionScope !== args.permissionScope || row.risk !== args.risk)) {
         throw new Error("Operation key raced with different operation details; refusing overwrite.");
       }
-      return { id: row.id, status: row.status, payloadSha256: row.payloadSha256, duplicate: inserted.length === 0, expiresAt: row.expiresAt.toISOString() };
+      return { id: row.id, status: row.status, payloadSha256: row.payloadSha256, approvalDigest: row.approvalDigest, duplicate: inserted.length === 0, expiresAt: row.expiresAt.toISOString() };
     },
   }),
 
@@ -6090,9 +6094,9 @@ export const Actions = {
     request: z.object({ status: z.enum(schema.CONNECTOR_OPERATION_STATES).optional(), limit: z.number().int().min(1).max(100).default(30) }),
     response: z.object({ operations: z.array(z.object({
       id: z.number(), operationKey: z.string(), connectorKey: z.string(), operation: z.string(),
-      accountRef: z.string(), destination: z.string(), risk: z.enum(["low", "medium", "high", "critical"]),
-      payload: z.record(z.string(), z.unknown()), payloadSha256: z.string(),
-      status: z.enum(schema.CONNECTOR_OPERATION_STATES), approvedAt: z.string().nullable(),
+      accountRef: z.string(), destination: z.string(), permissionScope: z.string(), risk: z.enum(["low", "medium", "high", "critical"]),
+      payload: z.record(z.string(), z.unknown()), payloadSha256: z.string(), approvalDigest: z.string(),
+      status: z.enum(schema.CONNECTOR_OPERATION_STATES), approvedAt: z.string().nullable(), approvedDigest: z.string().nullable(),
       attempts: z.number(), maxAttempts: z.number(), nextAttemptAt: z.string().nullable(), executorIdentity: z.string(), dispatchedAt: z.string().nullable(),
       receipt: z.record(z.string(), z.unknown()), outcomeEvidence: z.string(), expiresAt: z.string(),
     })) }),
@@ -6105,9 +6109,9 @@ export const Actions = {
         .limit(args.limit);
       return { operations: rows.map((row) => ({
         id: row.id, operationKey: row.operationKey, connectorKey: row.connectorKey, operation: row.operation,
-        accountRef: row.accountRef, destination: row.destination, risk: row.risk,
-        payload: parseJsonObject(row.payloadJson), payloadSha256: row.payloadSha256, status: row.status,
-        approvedAt: row.approvedAt?.toISOString() ?? null, attempts: row.attempts,
+        accountRef: row.accountRef, destination: row.destination, permissionScope: row.permissionScope, risk: row.risk,
+        payload: parseJsonObject(row.payloadJson), payloadSha256: row.payloadSha256, approvalDigest: row.approvalDigest, status: row.status,
+        approvedAt: row.approvedAt?.toISOString() ?? null, approvedDigest: row.approvedDigest, attempts: row.attempts,
         maxAttempts: row.maxAttempts, nextAttemptAt: row.nextAttemptAt?.toISOString() ?? null,
         executorIdentity: row.executorIdentity, dispatchedAt: row.dispatchedAt?.toISOString() ?? null,
         receipt: parseJsonObject(row.receiptJson), outcomeEvidence: row.outcomeEvidence, expiresAt: row.expiresAt.toISOString(),
@@ -6117,8 +6121,8 @@ export const Actions = {
 
   approveConnectorOperation: defineAction({
     description: "Owner approval for one prepared connector operation, bound to the exact SHA-256 payload digest shown in the review UI.",
-    request: z.object({ id: z.number().int(), payloadSha256: z.string().regex(/^[a-f0-9]{64}$/) }),
-    response: z.object({ ok: z.boolean(), status: z.enum(schema.CONNECTOR_OPERATION_STATES), payloadSha256: z.string() }),
+    request: z.object({ id: z.number().int(), approvalDigest: z.string().regex(/^[a-f0-9]{64}$/) }),
+    response: z.object({ ok: z.boolean(), status: z.enum(schema.CONNECTOR_OPERATION_STATES), approvalDigest: z.string() }),
     async handler(ctx, args) {
       requireOwnerAuthority(ctx);
       const db = ctx.db<typeof schema>();
@@ -6126,20 +6130,21 @@ export const Actions = {
       if (!row) throw new Error("Connector operation proposal not found.");
       if (row.status !== "prepared" && row.status !== "approved") throw new Error("Only a prepared operation can be approved.");
       if (row.expiresAt.getTime() <= Date.now()) throw new Error("Connector operation proposal has expired.");
-      const actualHash = await sha256Hex(stableJson(parseJsonObject(row.payloadJson)));
-      if (actualHash !== row.payloadSha256 || args.payloadSha256 !== actualHash ||
-          (row.status === "approved" && row.approvedPayloadSha256 !== actualHash)) {
+      const actualPayloadHash = await sha256Hex(stableJson(parseJsonObject(row.payloadJson)));
+      const actualDigest = await sha256Hex(stableJson({ connectorKey: row.connectorKey, operation: row.operation, accountRef: row.accountRef, destination: row.destination, permissionScope: row.permissionScope, risk: row.risk, payloadSha256: actualPayloadHash }));
+      if (actualPayloadHash !== row.payloadSha256 || actualDigest !== row.approvalDigest || args.approvalDigest !== actualDigest ||
+          (row.status === "approved" && row.approvedDigest !== actualDigest)) {
         throw new Error("Payload changed or approval digest does not match; refusing approval.");
       }
       if (row.status === "prepared") {
         const now = new Date();
         const updated = await db.update(schema.connectorOperations).set({
-          status: "approved", approvedPayloadSha256: actualHash, approvedAt: now,
+          status: "approved", approvedDigest: actualDigest, approvedAt: now,
           approvedBy: "owner", updatedAt: now,
         }).where(and(
           eq(schema.connectorOperations.id, row.id),
           eq(schema.connectorOperations.status, "prepared"),
-          eq(schema.connectorOperations.payloadSha256, actualHash),
+          eq(schema.connectorOperations.approvalDigest, actualDigest),
         )).returning({ id: schema.connectorOperations.id });
         if (!updated.length) throw new Error("Operation changed while approval was being recorded.");
       }
@@ -6149,9 +6154,9 @@ export const Actions = {
         aggregateType: "connector_operation",
         aggregateId: String(row.id),
         idempotencyKey: `connector-operation:${row.operationKey}:approved`,
-        payload: { operationId: row.id, connectorKey: row.connectorKey, operation: row.operation, payloadSha256: actualHash },
+        payload: { operationId: row.id, connectorKey: row.connectorKey, operation: row.operation, approvalDigest: actualDigest },
       });
-      return { ok: true, status: "approved", payloadSha256: actualHash };
+      return { ok: true, status: "approved", approvalDigest: actualDigest };
     },
   }),
 
@@ -6181,8 +6186,8 @@ export const Actions = {
     }),
     response: z.object({ operations: z.array(z.object({
       id: z.number(), operationKey: z.string(), connectorKey: z.string(), operation: z.string(),
-      accountRef: z.string(), destination: z.string(), risk: z.enum(["low", "medium", "high", "critical"]),
-      payload: z.record(z.string(), z.unknown()), payloadSha256: z.string(),
+      accountRef: z.string(), destination: z.string(), permissionScope: z.string(), risk: z.enum(["low", "medium", "high", "critical"]),
+      payload: z.record(z.string(), z.unknown()), payloadSha256: z.string(), approvalDigest: z.string(),
       leaseToken: z.string(), leaseExpiresAt: z.string(), attempt: z.number(),
     })) }),
     async handler(ctx, args) {
@@ -6221,7 +6226,8 @@ export const Actions = {
       for (const candidate of candidates) {
         if (candidate.attempts >= candidate.maxAttempts) continue;
         const currentHash = await sha256Hex(stableJson(parseJsonObject(candidate.payloadJson)));
-        if (currentHash !== candidate.payloadSha256 || candidate.approvedPayloadSha256 !== candidate.payloadSha256) {
+        const currentDigest = await sha256Hex(stableJson({ connectorKey: candidate.connectorKey, operation: candidate.operation, accountRef: candidate.accountRef, destination: candidate.destination, permissionScope: candidate.permissionScope, risk: candidate.risk, payloadSha256: currentHash }));
+        if (currentHash !== candidate.payloadSha256 || currentDigest !== candidate.approvalDigest || candidate.approvedDigest !== candidate.approvalDigest) {
           await db.update(schema.connectorOperations).set({
             status: "rejected", leaseToken: null, leaseExpiresAt: null,
             outcomeEvidence: "Approved payload digest mismatch; execution blocked.", updatedAt: now,
@@ -6246,8 +6252,8 @@ export const Actions = {
         if (!row) continue;
         operations.push({
           id: row.id, operationKey: row.operationKey, connectorKey: row.connectorKey, operation: row.operation,
-          accountRef: row.accountRef, destination: row.destination, risk: row.risk,
-          payload: parseJsonObject(row.payloadJson), payloadSha256: row.payloadSha256,
+          accountRef: row.accountRef, destination: row.destination, permissionScope: row.permissionScope, risk: row.risk,
+          payload: parseJsonObject(row.payloadJson), payloadSha256: row.payloadSha256, approvalDigest: row.approvalDigest,
           leaseToken, leaseExpiresAt: leaseExpiresAt.toISOString(), attempt: row.attempts,
         });
       }
