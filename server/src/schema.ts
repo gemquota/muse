@@ -406,3 +406,58 @@ export const integrationInbox = sqliteTable(
     ),
   ],
 );
+
+
+// Prepared outbound connector operations. Approval is bound to the exact
+// canonical payload hash; executor success remains verification-pending.
+export const CONNECTOR_OPERATION_STATES = [
+  "prepared",
+  "approved",
+  "processing",
+  "verification_pending",
+  "verified",
+  "failed",
+  "outcome_unknown",
+  "rejected",
+  "cancelled",
+] as const;
+export type ConnectorOperationState = (typeof CONNECTOR_OPERATION_STATES)[number];
+
+export const connectorOperations = sqliteTable(
+  "connector_operations",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    operationKey: text("operation_key").notNull(),
+    connectorKey: text("connector_key").notNull(),
+    operation: text("operation").notNull(),
+    accountRef: text("account_ref").notNull().default(""),
+    destination: text("destination").notNull().default(""),
+    permissionScope: text("permission_scope").notNull(),
+    risk: text("risk", { enum: ["low", "medium", "high", "critical"] }).notNull(),
+    payloadJson: text("payload_json").notNull(),
+    payloadSha256: text("payload_sha256").notNull(),
+    approvalDigest: text("approval_digest").notNull(),
+    status: text("status", { enum: CONNECTOR_OPERATION_STATES }).notNull().default("prepared"),
+    approvedDigest: text("approved_digest"),
+    approvedAt: integer("approved_at", { mode: "timestamp_ms" }),
+    approvedBy: text("approved_by").notNull().default(""),
+    nextAttemptAt: integer("next_attempt_at", { mode: "timestamp_ms" }),
+    attempts: integer("attempts").notNull().default(0),
+    maxAttempts: integer("max_attempts").notNull().default(5),
+    leaseToken: text("lease_token"),
+    leaseExpiresAt: integer("lease_expires_at", { mode: "timestamp_ms" }),
+    executorIdentity: text("executor_identity").notNull().default(""),
+    dispatchedAt: integer("dispatched_at", { mode: "timestamp_ms" }),
+    receiptJson: text("receipt_json").notNull().default("{}"),
+    outcomeEvidence: text("outcome_evidence").notNull().default(""),
+    verifierIdentity: text("verifier_identity").notNull().default(""),
+    verifiedAt: integer("verified_at", { mode: "timestamp_ms" }),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("connector_operations_key_idx").on(table.operationKey),
+    index("connector_operations_status_expiry_idx").on(table.status, table.expiresAt, table.id),
+  ],
+);
