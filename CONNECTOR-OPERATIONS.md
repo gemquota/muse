@@ -97,6 +97,6 @@ states that Meta does not review custom connectors. Review the connector's
 permissions and provider privacy terms before connecting it:
 https://www.meta.com/en-gb/help/superintelligence/1687253048996149/
 
-The WW route is currently a draft PR, not deployed. Muse's custom connector
+The WW route is currently in [draft PR #55](https://github.com/gemquota/ww/pull/55). Its CI and code-quality workflows pass, but it is not merged or deployed. Muse's custom connector
 must be configured by the user in the Muse app. This repository does not
 create it, inject the key or establish a tunnel.
