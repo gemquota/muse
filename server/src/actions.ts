@@ -5884,7 +5884,7 @@ export const Actions = {
         throw new Error("Inbound event contains a prohibited credential or payment-data field.");
       }
       const db = ctx.db<typeof schema>();
-      await db.insert(schema.integrationInbox).values({
+      const inserted = await db.insert(schema.integrationInbox).values({
         source: args.source,
         providerEventId: args.providerEventId,
         eventType: args.eventType,
@@ -5893,13 +5893,16 @@ export const Actions = {
         state: "received",
         attempts: 0,
         error: "",
-      }).onConflictDoNothing();
+      }).onConflictDoNothing().returning({ id: schema.integrationInbox.id });
       const [row] = await db.select().from(schema.integrationInbox).where(and(
         eq(schema.integrationInbox.source, args.source),
         eq(schema.integrationInbox.providerEventId, args.providerEventId),
       )).limit(1);
       if (!row) throw new Error("Inbound event could not be persisted.");
-      return { id: row.id, duplicate: row.eventType !== args.eventType || row.payloadJson !== payloadJson || row.state !== "received", state: row.state };
+      if (!inserted.length && (row.eventType !== args.eventType || row.schemaVersion !== args.schemaVersion || row.payloadJson !== payloadJson)) {
+        throw new Error("Provider event ID was reused with a different event body; refusing silent overwrite.");
+      }
+      return { id: row.id, duplicate: inserted.length === 0, state: row.state };
     },
   }),
 
