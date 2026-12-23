@@ -5,6 +5,9 @@
 
 export const CATALOG_AS_OF = "2026-12-22";
 
+// Bump when connector definitions or their derived node metadata change.
+export const CONNECTOR_CATALOG_VERSION = 3;
+
 export const SPACE_CATALOG: Array<{ slug: string; name: string; description: string }> = [
   { slug: "3d-vs-4d-organisms", name: "3D vs 4D Organisms", description: "A phone-first comparison of 3D and 4D soft organisms from the Life in Higher Dimensions preprint, with a verdict on the reported speed edge." },
   { slug: "about-dayne", name: "About Dayne", description: "" },
