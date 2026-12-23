@@ -44,9 +44,10 @@ prepareConnectorOperation
 
 ## Current limitations
 
-- No UI approval card is wired yet. The owner review/approval actions exist
-  server-side; a later client slice must render the full immutable preview,
-  digest, destination and risk before calling approval.
+- The Connectors section now renders a review panel with connector, account,
+  destination, risk, exact payload and SHA-256 digest. The owner can approve
+  or reject prepared proposals and submit timestamped outcome evidence for
+  verification. It is not a provider adapter or live execution surface.
 - No provider-specific adapter is included. \`claimConnectorOperations\` is
   the stable worker contract; a future adapter must enforce connector scopes,
   provider-side idempotency, destination validation and native receipts.
