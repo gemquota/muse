@@ -51,6 +51,12 @@ this repo.
   connectors/library and pushes them in via a callback that preserves
   folders, pins and archives. History import is idempotent.
 
+## Inbound and outbound capabilities
+
+The connector registry now models direction and operation-level capability separately from connection status. It covers read/watch/receive paths and draft/send/publish/create/update paths, with risk and market-availability metadata. Live sync can add verified directions, capabilities, scope summaries and verification notes; it must not infer write permission from read access. The catalog includes Australian connector candidates announced by Meta, but unverified account availability remains unknown.
+
+See [IN-OUT-CAPABILITIES.md](IN-OUT-CAPABILITIES.md) for the capability map, user-reported workflows, security rules and phased expansion plan. The current Space still delegates real connector execution to Muse/Gang and the platform's approval system; the catalog is not a new credential store or direct connector API.
+
 ## Architecture
 
 - `client/src/` — React app (`App.tsx`, `chat.tsx`, `sections.tsx`,
