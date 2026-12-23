@@ -33,7 +33,8 @@ prepareConnectorOperation
 - Approval expires after 24 hours. Execution claims have bounded leases and
   attempts with exponential retry backoff; an expired execution lease after the retry limit becomes
   \`outcome_unknown\`, not a fabricated failure.
-- Transient adapter failures can return the operation to the approved queue with\n  bounded backoff. The executor must re-read the operation through the claim action. The
+- Transient adapter failures can return the operation to the approved queue with
+  bounded backoff. The executor must re-read the operation through the claim action. The
   \`connector.operation.approved\` outbox event is a wake hint, not authority
   to execute; a rejected/cancelled operation must never be run from a stale
   notification.
@@ -46,7 +47,8 @@ prepareConnectorOperation
 ## Current limitations
 
 - The Connectors section now renders a review panel with connector, account,
-  destination, permission scope, risk, exact payload, payload hash and full\n  operation digest. The owner can approve
+  destination, permission scope, risk, exact payload, payload hash and full
+  operation digest. The owner can approve
   or reject prepared proposals and submit timestamped outcome evidence for
   verification. It is not a provider adapter or live execution surface.
 - No provider-specific adapter is included. \`claimConnectorOperations\` is
