@@ -6073,8 +6073,10 @@ export const Actions = {
       const [row] = await db.select().from(schema.connectorOperations)
         .where(eq(schema.connectorOperations.operationKey, args.operationKey)).limit(1);
       if (!row) throw new Error("Connector operation proposal could not be persisted.");
-      if (!inserted.length && row.payloadSha256 !== payloadSha256) {
-        throw new Error("Operation key raced with a different payload; refusing overwrite.");
+      if (!inserted.length && (row.payloadSha256 !== payloadSha256 || row.connectorKey !== args.connectorKey ||
+          row.operation !== args.operation || row.accountRef !== args.accountRef ||
+          row.destination !== args.destination || row.risk !== args.risk)) {
+        throw new Error("Operation key raced with different operation details; refusing overwrite.");
       }
       return { id: row.id, status: row.status, payloadSha256: row.payloadSha256, duplicate: inserted.length === 0, expiresAt: row.expiresAt.toISOString() };
     },
