@@ -441,17 +441,19 @@ async function enqueueIntegrationEvent(
   }).onConflictDoNothing();
 }
 
+const SENSITIVE_FIELD_NAMES = new Set([
+  "token", "accesstoken", "refreshtoken", "bearertoken", "password",
+  "secret", "clientsecret", "secretkey", "privatekey", "otp",
+  "onetimecode", "cardnumber", "cvv", "apikey", "authorization",
+  "cookie", "sessioncookie", "secure1psid", "credential", "credentials",
+]);
+
 function containsSensitiveField(value: unknown): boolean {
   if (Array.isArray(value)) return value.some(containsSensitiveField);
   if (!value || typeof value !== "object") return false;
   return Object.entries(value as Record<string, unknown>).some(([key, nested]) => {
     const normalized = key.replace(/[^a-z0-9]/gi, "").toLowerCase();
-    const sensitive = new Set([
-      "token", "accesstoken", "refreshtoken", "password", "secret",
-      "clientsecret", "otp", "onetimecode", "cardnumber", "cvv",
-      "apikey", "authorization", "cookie", "sessioncookie",
-    ]);
-    return sensitive.has(normalized) || containsSensitiveField(nested);
+    return SENSITIVE_FIELD_NAMES.has(normalized) || containsSensitiveField(nested);
   });
 }
 
