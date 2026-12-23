@@ -26,6 +26,11 @@ describe("Central integration persistence migration", () => {
     expect(names.has("integration_outbox")).toBe(true);
     expect(names.has("integration_outbox_event_id_idx")).toBe(true);
     expect(names.has("integration_outbox_idempotency_idx")).toBe(true);
+    const columns = db.query("PRAGMA table_info(integration_outbox)").all() as Array<{ name: string }>;
+    const columnNames = new Set(columns.map((column) => column.name));
+    expect(columnNames.has("max_attempts")).toBe(true);
+    expect(columnNames.has("lease_token")).toBe(true);
+    expect(columnNames.has("lease_expires_at")).toBe(true);
     db.close();
   });
 
