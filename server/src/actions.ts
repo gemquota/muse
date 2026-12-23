@@ -427,7 +427,7 @@ function gangTaskDocument(row: typeof schema.workItems.$inferSelect) {
   };
 }
 
-async function enqueueIntegrationEvent(
+async async function enqueueIntegrationEvent(
   ctx: Ctx,
   args: {
     eventType: string;
@@ -5460,6 +5460,22 @@ export const Actions = {
         ) {
           throw new Error("A different authoritative task already uses this taskId/workKey; refusing to overwrite it.");
         }
+        // Repair the source-write/outbox gap if the previous invocation
+        // persisted the work item but failed before its outbox insert.
+        // The idempotency key makes this safe on every duplicate retry.
+        await enqueueIntegrationEvent(ctx, {
+          eventType: "work.queued",
+          aggregateType: "work_item",
+          aggregateId: String(existing.id),
+          idempotencyKey: `work:${taskId}:queued`,
+          payload: {
+            workId: existing.id,
+            workKey,
+            taskId,
+            status: existing.status,
+            dispatchStatus: existing.dispatchStatus,
+          },
+        });
         const contract = gangWakeContract(taskId);
         return {
           ok: true,
@@ -5996,9 +6012,6 @@ export const Actions = {
     response: z.object({ id: z.number(), duplicate: z.boolean(), state: z.enum(["received", "processing", "processed", "rejected"]) }),
     async handler(ctx, args) {
       requireAgentAuthority(ctx);
-      if (!args.accountRef.trim() || !args.destination.trim() || !args.permissionScope.trim()) {
-        throw new Error("Connector operation proposals require an explicit account reference, destination and permission scope.");
-      }
       const payloadJson = stableJson(args.payload);
       if (payloadJson.length > 64_000) throw new Error("Inbound event payload exceeds 64000 characters.");
       if (containsSensitiveField(args.payload)) {
@@ -6128,8 +6141,8 @@ export const Actions = {
       requireAgentAuthority(ctx);
       const payloadJson = stableJson(args.payload);
       if (payloadJson.length > 32_000) throw new Error("Connector operation payload exceeds 32000 characters.");
-      if (/(access.?token|refresh.?token|password|secret|otp|one.?time.?code|card.?number|cvv)/i.test(payloadJson)) {
-        throw new Error("Connector operation payload contains prohibited credentials or payment data.");
+      if (containsSensitiveField(args.payload)) {
+        throw new Error("Connector operation payload contains a prohibited credential or payment-data field.");
       }
       const payloadSha256 = await sha256Hex(payloadJson);
       const approvalDigest = await sha256Hex(stableJson({ connectorKey: args.connectorKey, operation: args.operation, accountRef: args.accountRef, destination: args.destination, permissionScope: args.permissionScope, risk: args.risk, payloadSha256 }));
