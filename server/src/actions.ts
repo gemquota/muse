@@ -6407,7 +6407,7 @@ export const Actions = {
     async handler(ctx, args) {
       requireAgentAuthority(ctx);
       const receiptJson = stableJson(args.receipt);
-      if (receiptJson.length > 16_000 || /(access.?token|refresh.?token|password|secret|otp|one.?time.?code|card.?number|cvv)/i.test(receiptJson)) {
+      if (receiptJson.length > 16_000 || containsSensitiveField(args.receipt)) {
         throw new Error("Provider receipt is too large or contains prohibited credential/payment fields.");
       }
       const db = ctx.db<typeof schema>();
