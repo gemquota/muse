@@ -255,6 +255,18 @@ function requireAgentAuthority(ctx: Ctx) {
   }
 }
 
+function authorizedAgentIdentity(ctx: Ctx): string {
+  const viewer = ctx.viewer;
+  if (!viewer) return "unknown";
+  if (viewer.isOwner) return "owner";
+  const museId = viewer.source === "peer"
+    ? viewer.museId
+    : viewer.source === "local"
+      ? viewer.onBehalfOf?.museId
+      : undefined;
+  return museId ? `muse:${museId}` : "authorized-agent";
+}
+
 function requireOwnerAuthority(ctx: Ctx) {
   if (!ctx.viewer?.isOwner) {
     throw new Error("Only the Space owner can approve, reject or verify connector operations.");
@@ -6035,7 +6047,7 @@ export const Actions = {
         .where(eq(schema.connectorOperations.operationKey, args.operationKey)).limit(1);
       if (existing) {
         if (existing.payloadSha256 !== payloadSha256 || existing.connectorKey !== args.connectorKey || existing.operation !== args.operation ||
-            existing.accountRef !== args.accountRef || existing.destination !== args.destination) {
+            existing.accountRef !== args.accountRef || existing.destination !== args.destination || existing.risk !== args.risk) {
           throw new Error("Operation key already exists with a different connector, destination or payload.");
         }
         return { id: existing.id, status: existing.status, payloadSha256: existing.payloadSha256, duplicate: true, expiresAt: existing.expiresAt.toISOString() };
@@ -6156,7 +6168,6 @@ export const Actions = {
     request: z.object({
       limit: z.number().int().min(1).max(10).default(3),
       leaseSeconds: z.number().int().min(15).max(900).default(120),
-      executorIdentity: z.string().trim().min(1).max(120),
     }),
     response: z.object({ operations: z.array(z.object({
       id: z.number(), operationKey: z.string(), connectorKey: z.string(), operation: z.string(),
@@ -6168,6 +6179,15 @@ export const Actions = {
       requireAgentAuthority(ctx);
       const db = ctx.db<typeof schema>();
       const now = new Date();
+      await db.update(schema.connectorOperations).set({
+        status: "outcome_unknown", leaseToken: null, leaseExpiresAt: null,
+        outcomeEvidence: "Execution lease and operation expired; provider outcome requires manual reconciliation.",
+        updatedAt: now,
+      }).where(and(
+        eq(schema.connectorOperations.status, "processing"),
+        lte(schema.connectorOperations.expiresAt, now),
+        lte(schema.connectorOperations.leaseExpiresAt, now),
+      ));
       await db.update(schema.connectorOperations).set({
         status: "outcome_unknown", leaseToken: null, leaseExpiresAt: null,
         outcomeEvidence: "Execution lease expired after maximum attempts; provider outcome requires manual reconciliation.",
@@ -6202,7 +6222,7 @@ export const Actions = {
         const leaseExpiresAt = new Date(now.getTime() + args.leaseSeconds * 1000);
         const claimed = await db.update(schema.connectorOperations).set({
           status: "processing", attempts: candidate.attempts + 1, leaseToken, leaseExpiresAt,
-          executorIdentity: args.executorIdentity, dispatchedAt: candidate.dispatchedAt ?? now, updatedAt: now,
+          executorIdentity: authorizedAgentIdentity(ctx), dispatchedAt: candidate.dispatchedAt ?? now, updatedAt: now,
         }).where(and(
           eq(schema.connectorOperations.id, candidate.id),
           or(
@@ -6261,7 +6281,7 @@ export const Actions = {
   verifyConnectorOperation: defineAction({
     description: "Owner-only independent verification of a provider-side result. Requires a different verifier identity and concrete evidence; executor success alone never verifies.",
     request: z.object({
-      id: z.number().int(), verifierIdentity: z.string().trim().min(1).max(120),
+      id: z.number().int(),
       evidence: z.string().trim().min(20).max(4000),
     }),
     response: z.object({ ok: z.boolean(), status: z.enum(schema.CONNECTOR_OPERATION_STATES) }),
@@ -6270,10 +6290,10 @@ export const Actions = {
       const db = ctx.db<typeof schema>();
       const [row] = await db.select().from(schema.connectorOperations).where(eq(schema.connectorOperations.id, args.id)).limit(1);
       if (!row || row.status !== "verification_pending") throw new Error("Only a provider-success result can be verified.");
-      if (args.verifierIdentity === row.executorIdentity) throw new Error("Verifier must be distinct from the executor.");
+      if (row.executorIdentity === "owner") throw new Error("The owner cannot independently verify an operation executed under the owner identity.");
       if (!row.dispatchedAt || row.dispatchedAt.getTime() > Date.now()) throw new Error("No valid dispatch timestamp exists.");
       const updated = await db.update(schema.connectorOperations).set({
-        status: "verified", verifierIdentity: args.verifierIdentity,
+        status: "verified", verifierIdentity: "owner",
         outcomeEvidence: args.evidence, verifiedAt: new Date(), updatedAt: new Date(),
       }).where(and(
         eq(schema.connectorOperations.id, row.id),
