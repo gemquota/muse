@@ -1347,7 +1347,12 @@ async function upsertExternal(
 async function ensureConnectorCatalog(ctx: Ctx) {
   const meta = await getMeta(ctx);
   if (meta.get("connector_catalog_v2") === "1") return;
+  const db = ctx.db<typeof schema>();
   for (const connector of CONNECTOR_CATALOG) {
+    const [existing] = await db.select().from(schema.nodes).where(
+      and(eq(schema.nodes.kind, "connector"), eq(schema.nodes.externalKey, connector.key)),
+    ).limit(1);
+    const existingMeta = existing ? parseMeta(existing.meta) : {};
     const inbound = connector.directions.includes("inbound")
       ? connector.capabilities.filter((cap) =>
           /^(search|read|watch|list|free-busy|lookup|receive|monitor|compare|track)/.test(cap),
@@ -1364,20 +1369,23 @@ async function ensureConnectorCatalog(ctx: Ctx) {
       `Outbound: ${outbound.length ? outbound.join(", ") : "not catalogued"}.`,
       `Availability: ${connector.availability.replaceAll("-", " ")}; verify in the live account.`,
       `Risk class: ${connector.risk.replaceAll("-", " ")}.`,
-    ].join("\\n");
+    ].join("\n");
     await upsertExternal(ctx, "connector", connector.key, {
       title: connector.name,
       body,
+      ...(!existing ? { status: connector.status } : {}),
       metaPatch: {
         catalogVersion: 2,
         directions: connector.directions,
         capabilities: connector.capabilities,
         availability: connector.availability,
         risk: connector.risk,
-        statusSource: connector.statusSource,
-        ...(connector.statusSource === "reported-at-build"
-          ? { statusAsOf: "2026-12-22" }
-          : {}),
+        statusSource: existingMeta.statusSource ?? connector.statusSource,
+        ...(existingMeta.statusAsOf
+          ? { statusAsOf: existingMeta.statusAsOf }
+          : connector.statusSource === "reported-at-build"
+            ? { statusAsOf: "2026-12-22" }
+            : {}),
       },
     });
   }
