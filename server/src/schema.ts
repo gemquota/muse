@@ -439,6 +439,7 @@ export const connectorOperations = sqliteTable(
     approvedPayloadSha256: text("approved_payload_sha256"),
     approvedAt: integer("approved_at", { mode: "timestamp_ms" }),
     approvedBy: text("approved_by").notNull().default(""),
+    nextAttemptAt: integer("next_attempt_at", { mode: "timestamp_ms" }),
     attempts: integer("attempts").notNull().default(0),
     maxAttempts: integer("max_attempts").notNull().default(5),
     leaseToken: text("lease_token"),
