@@ -427,7 +427,7 @@ function gangTaskDocument(row: typeof schema.workItems.$inferSelect) {
   };
 }
 
-async async function enqueueIntegrationEvent(
+async function enqueueIntegrationEvent(
   ctx: Ctx,
   args: {
     eventType: string;
