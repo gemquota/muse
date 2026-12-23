@@ -12,6 +12,7 @@ CREATE TABLE connector_operations (
   approved_payload_sha256 TEXT,
   approved_at INTEGER,
   approved_by TEXT NOT NULL DEFAULT '',
+  next_attempt_at INTEGER,
   attempts INTEGER NOT NULL DEFAULT 0,
   max_attempts INTEGER NOT NULL DEFAULT 5,
   lease_token TEXT,
