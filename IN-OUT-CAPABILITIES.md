@@ -139,6 +139,73 @@ Meta warns that it does not review custom connectors. Treat code/context sent
 for review as external data sharing, require owner approval for sensitive
 material, and keep the provider result as untrusted evidence.
 
+## Cross-platform integration primitives
+
+These mechanisms overlap in vocabulary but are not interchangeable. In
+particular, a lifecycle hook is not a public webhook, a skill is not a
+credential, and MCP is a tool protocol rather than an authorization policy.
+
+| Ecosystem | Useful primitives | Muse integration role | Important boundary |
+|---|---|---|---|
+| Muse app / Spaces | Custom Connectors, Secure Credentials Store, connector approvals, Space actions, agent wake via `ctx.agent.spawnTask`, Muse Network | API connectors, durable Space state, user-approved writes, peer-agent handoffs | Space SDK actions are not a generic public HTTP ingress. Custom connectors are user-configured and Meta says it does not review them. |
+| ChatGPT / OpenAI | ChatGPT apps/connectors, MCP, Responses API, Agents SDK and tool approvals | Current ChatGPT session can act as an external adversarial reviewer in this workflow; programmatic model calls use OpenAI API | ChatGPT UI sessions are not callable as a remote model endpoint. OpenAI API use is a separate credential/billing path. New API integrations should use Responses, not the retired Assistants API. |
+| Google / Gemini | Google AI Studio Gemini Developer API, function calling, MCP; Antigravity CLI skills, hooks, subagents and extensions | Separate API adapter when an API key is available; reuse WW's cookie-authenticated Gemini Web session for the no-paid-key route | Google AI Studio API keys and WW's Google Web session cookies are different auth paths. Do not silently fall back between them. |
+| WW | Shared `WWClient`, `ConversationRuntime`, local authenticated API, approval controller, audit trail | Device-side Gemini Web adapter; model-only review endpoint avoids granting workspace tools | WW runs locally and binds to loopback by default. Muse needs a user-configured private HTTPS bridge/custom connector. |
+| GitHub | GitHub App/API, webhooks, Actions, checks, PR reviews, branch protection | Source events, code review, CI receipts, change requests and deployment gates | A push event or successful workflow is evidence of that event only; it does not prove a production outcome. |
+
+### Hooks versus webhooks
+
+- **Agent lifecycle hooks** run inside an agent lifecycle: before/after model calls,
+  tool execution, permission requests, compaction, subagent events or session
+  termination. They are ideal for policy checks, context injection, audit
+  events and local automation.
+- **Webhooks** are inbound network events from another service. They need
+  authenticated ingress, signature verification, replay protection, schema
+  validation and idempotency.
+- A hook may call a local relay that writes to an authenticated inbox, but it
+  must not be mistaken for a public endpoint or bypass the connector's
+  authorization policy.
+
+### Skills versus MCP
+
+- **Skills** package reusable instructions, domain procedures and supporting
+  files. Treat each skill as versioned content with provenance, compatibility,
+  declared tool requirements and a trust decision. Importing a skill must not
+  silently grant the tools it mentions.
+- **MCP** exposes named tools/resources/prompts through a protocol. Register
+  each tool with an explicit schema, read/write classification, timeout,
+  idempotency support and approval policy. A connected MCP server is not
+  automatically trusted to perform every action it advertises.
+- **Hooks** enforce lifecycle policy around those tools; **MCP** transports
+  calls; **skills** explain when and how to use them. Keep those layers
+  separate so a malicious skill cannot grant itself a new capability.
+
+### OpenAI and Google model routes
+
+- OpenAI's Assistants API was sunset on 26 August 2026. For new programmatic
+  work, use the Responses API and its tool/MCP support. This requires an
+  OpenAI API credential and is distinct from the ChatGPT subscription/session.
+- Google announced the transition from Gemini CLI to Antigravity CLI in May
+  2026, retaining skills, hooks, subagents and extensions in the successor.
+  That CLI transition does not invalidate WW's existing Gemini Web Chat
+  session route: WW authenticates to the web product with Google session
+  cookies through `gemini-webapi`.
+- Google AI Studio / Gemini Developer API is a third, separate route using a
+  Gemini API key and API quotas. Keep it as an optional provider adapter;
+  do not make it a prerequisite while WW's Web Chat route is available.
+- For all providers, return structured reviewer findings with evidence
+  references and explicit confidence. A second model's approval is not a
+  substitute for tests or independent outcome verification.
+
+Official references:
+- [Muse Connectors, Custom Connectors and Secure Credentials Store](https://www.meta.com/en-gb/help/superintelligence/1687253048996149/)
+- [Muse privacy, permissions and security](https://www.meta.com/help/superintelligence/1047255454427887/)
+- [OpenAI Assistants migration to Responses](https://platform.openai.com/assistants)
+- [Google's Gemini CLI to Antigravity transition](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/)
+- [Gemini CLI hooks announcement](https://developers.googleblog.com/tailor-gemini-cli-to-your-workflow-with-hooks/)
+- [Google Developer Knowledge API and MCP server](https://developers.googleblog.com/en/introducing-the-developer-knowledge-api-and-mcp-server/)
+- [Gemini Developer API documentation](https://ai.google.dev/gemini-api/docs)
+
 ## Security and correctness rules
 
 Meta's published Muse design uses a separate Sentinel permission authority for connector actions and network egress. The hub cannot reproduce that host-level security boundary inside a Space. It should therefore defer real connector execution to the platform's existing approval/connector path and never store credentials itself.
