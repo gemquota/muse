@@ -5538,6 +5538,41 @@ export const Actions = {
     },
   }),
 
+  reconcileGangOutbox: defineAction({
+    description: "Repairs missing work.queued outbox events for recent Gang wake records. Safe to call repeatedly; existing idempotency keys are preserved.",
+    request: z.object({ limit: z.number().int().min(1).max(100).default(50) }),
+    response: z.object({ scanned: z.number(), repaired: z.number() }),
+    async handler(ctx, args) {
+      requireAgentAuthority(ctx);
+      const db = ctx.db<typeof schema>();
+      const rows = await db.select().from(schema.workItems)
+        .where(eq(schema.workItems.source, "gang-wake"))
+        .orderBy(desc(schema.workItems.createdAt), desc(schema.workItems.id))
+        .limit(args.limit);
+      let repaired = 0;
+      for (const row of rows) {
+        if (!row.taskId || !row.externalKey || !row.instructions) continue;
+        const dispatch = parseJsonObject(row.dispatchPayloadJson);
+        if (dispatch.note !== "Producer boundary only: GitHub dispatch/queue publication has not been sent by this Space action.") continue;
+        await enqueueIntegrationEvent(ctx, {
+          eventType: "work.queued",
+          aggregateType: "work_item",
+          aggregateId: String(row.id),
+          idempotencyKey: `work:${row.taskId}:queued`,
+          payload: {
+            workId: row.id,
+            workKey: row.externalKey,
+            taskId: row.taskId,
+            status: row.status,
+            dispatchStatus: row.dispatchStatus,
+          },
+        });
+        repaired += 1;
+      }
+      return { scanned: rows.length, repaired };
+    },
+  }),
+
   getWorkItemByKey: defineAction({
     description:
       "Returns the authoritative Muse work item and receiver task document by workKey, externalKey, or taskId. This is the retrieval contract for Gang after a wake signal; the wake payload itself carries no instructions.",
