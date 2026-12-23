@@ -4,10 +4,12 @@ import { Database } from "bun:sqlite";
 const migration = await Bun.file(
   "drizzle/0011_central_integration_outbox.sql",
 ).text();
+const inboxMigration = await Bun.file("drizzle/0012_integration_inbox.sql").text();
 
 function migratedDb() {
   const db = new Database(":memory:");
   db.exec(migration.replaceAll("--> statement-breakpoint", ""));
+  db.exec(inboxMigration.replaceAll("--> statement-breakpoint", ""));
   return db;
 }
 
@@ -70,6 +72,28 @@ describe("Central integration persistence migration", () => {
         "muse:wake:task-1:created", "{}", Date.now(),
       ),
     ).toThrow();
+    db.close();
+  });
+
+
+  test("creates a deduplicated inbound inbox with processing leases", () => {
+    const db = migratedDb();
+    const columns = db.query("PRAGMA table_info(integration_inbox)").all() as Array<{ name: string }>;
+    const names = new Set(columns.map((column) => column.name));
+    expect(names.has("source")).toBe(true);
+    expect(names.has("provider_event_id")).toBe(true);
+    expect(names.has("lease_token")).toBe(true);
+    expect(names.has("lease_expires_at")).toBe(true);
+    expect(names.has("attempts")).toBe(true);
+    expect(names.has("max_attempts")).toBe(true);
+    expect(names.has("next_attempt_at")).toBe(true);
+    const indexes = db.query("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'integration_inbox_%'").all() as Array<{ name: string }>;
+    const indexNames = new Set(indexes.map((row) => row.name));
+    expect(indexNames.has("integration_inbox_source_event_idx")).toBe(true);
+    expect(indexNames.has("integration_inbox_state_received_idx")).toBe(true);
+    const insert = db.query("INSERT INTO integration_inbox (source, provider_event_id, event_type, payload_json, received_at) VALUES (?, ?, ?, ?, ?)");
+    insert.run("github", "evt-1", "issue.opened", "{}", Date.now());
+    expect(() => insert.run("github", "evt-1", "issue.opened", "{}", Date.now())).toThrow();
     db.close();
   });
 
