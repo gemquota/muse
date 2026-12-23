@@ -19,7 +19,7 @@ import {
   type ActionsModule,
   type Ctx,
 } from "@hatch/space-sdk";
-import { and, asc, desc, eq, inArray, isNull, lte, like, or } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, lte, like, or } from "drizzle-orm";
 import { contracts } from "@space/privileged";
 import * as schema from "./schema";
 import { CATALOG_AS_OF, CONNECTOR_CATALOG, SPACE_CATALOG } from "./catalog";
@@ -5829,7 +5829,7 @@ export const Actions = {
       const [row] = await db.select().from(schema.integrationOutbox)
         .where(eq(schema.integrationOutbox.eventId, args.eventId)).limit(1);
       if (!row) throw new Error("Integration event not found.");
-      if (row.state !== "processing" || row.leaseToken !== args.leaseToken) {
+      if (row.state !== "processing" || row.leaseToken !== args.leaseToken || !row.leaseExpiresAt || row.leaseExpiresAt.getTime() <= Date.now()) {
         throw new Error("Lease is no longer active; stale delivery receipts are rejected.");
       }
       const now = new Date();
@@ -5857,6 +5857,7 @@ export const Actions = {
         eq(schema.integrationOutbox.id, row.id),
         eq(schema.integrationOutbox.state, "processing"),
         eq(schema.integrationOutbox.leaseToken, args.leaseToken),
+        gt(schema.integrationOutbox.leaseExpiresAt, now),
       )).returning({ id: schema.integrationOutbox.id });
       if (!updated.length) throw new Error("Lease changed while recording delivery receipt.");
       return { ok: true, state };
@@ -5958,7 +5959,7 @@ export const Actions = {
       requireAgentAuthority(ctx);
       const db = ctx.db<typeof schema>();
       const [row] = await db.select().from(schema.integrationInbox).where(eq(schema.integrationInbox.id, args.id)).limit(1);
-      if (!row || row.state !== "processing" || row.leaseToken !== args.leaseToken) {
+      if (!row || row.state !== "processing" || row.leaseToken !== args.leaseToken || !row.leaseExpiresAt || row.leaseExpiresAt.getTime() <= Date.now()) {
         throw new Error("Inbound event lease is missing, expired or superseded.");
       }
       const state = args.outcome === "retry" ? "received" : args.outcome;
@@ -5971,6 +5972,7 @@ export const Actions = {
       }).where(and(
         eq(schema.integrationInbox.id, row.id), eq(schema.integrationInbox.state, "processing"),
         eq(schema.integrationInbox.leaseToken, args.leaseToken),
+        gt(schema.integrationInbox.leaseExpiresAt, new Date()),
       )).returning({ id: schema.integrationInbox.id });
       if (!updated.length) throw new Error("Inbound lease changed while acknowledging event.");
       return { ok: true, state };
