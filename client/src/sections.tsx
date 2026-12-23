@@ -429,20 +429,22 @@ function ConnectorOperationsPanel() {
                 <span className="ml-auto text-[10px] uppercase text-[var(--dim)]">Risk: {operation.risk}</span>
               </div>
               <p className="mt-1 break-all text-xs text-[var(--dim)]">
-                {operation.accountRef ? `Account: ${operation.accountRef} · ` : ""}{operation.destination ? `Destination: ${operation.destination}` : "No destination supplied"}
+                Account: {operation.accountRef} · Destination: {operation.destination} · Expires: {timeAgo(operation.expiresAt)}
               </p>
               <details className="mt-2">
                 <summary className="cursor-pointer text-xs font-semibold text-[var(--text)]">Review exact payload</summary>
                 <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-md bg-[var(--bg)] p-2 text-[11px] text-[var(--text)]">{JSON.stringify(operation.payload, null, 2)}</pre>
               </details>
               <p className="mt-2 break-all font-mono text-[10px] text-[var(--dim)]">SHA-256: {operation.payloadSha256}</p>
-              {operation.status === "prepared" && (
+              {(operation.status === "prepared" || operation.status === "approved") && (
                 <div className="mt-3 flex flex-wrap gap-2">
-                  <button type="button" className={primaryBtn} disabled={approve.isPending || reject.isPending} onClick={() => approve.mutate({ id: operation.id, payloadSha256: operation.payloadSha256 })}>
-                    Approve exact payload
-                  </button>
+                  {operation.status === "prepared" && (
+                    <button type="button" className={primaryBtn} disabled={approve.isPending || reject.isPending} onClick={() => approve.mutate({ id: operation.id, payloadSha256: operation.payloadSha256 })}>
+                      Approve exact payload
+                    </button>
+                  )}
                   <button type="button" className={ghostBtn} disabled={approve.isPending || reject.isPending} onClick={() => reject.mutate(operation.id)}>
-                    Reject
+                    {operation.status === "approved" ? "Revoke before execution" : "Reject"}
                   </button>
                 </div>
               )}
@@ -450,7 +452,7 @@ function ConnectorOperationsPanel() {
               {operation.status === "processing" && <p className="mt-2 text-xs text-[var(--dim)]">Adapter execution is in progress. A timeout is not proof of failure.</p>}
               {operation.status === "verification_pending" && (
                 <div className="mt-3 flex flex-col gap-2">
-                  <p className="text-xs text-amber-400">Provider reported success. This is not yet verified.</p>
+                  <p className="text-xs text-amber-400">Provider reported success. This is not yet verified. Executor: {operation.executorIdentity || "unknown"} · dispatched {operation.dispatchedAt ? timeAgo(operation.dispatchedAt) : "timestamp unavailable"}.</p>
                   <textarea
                     aria-label={`Verification evidence for operation ${operation.id}`}
                     value={evidence[operation.id] ?? ""}
