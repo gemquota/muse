@@ -116,6 +116,29 @@ These are qualitative reports, not controlled reliability measurements.
 4. Long-running tasks expose heartbeat/lease, last observation, next planned step and intervention controls.
 5. No "always on" job without a visible owner and stop control.
 
+## WW Gemini Web review adapter
+
+The existing WW project has a maintained Gemini Web Chat client that
+authenticates with a user-exported Google session cookie and exposes a local
+authenticated FastAPI backend. This is distinct from a Gemini API-key
+integration: the provider session remains on the WW device.
+
+A follow-on WW draft change adds a model-only endpoint at
+`POST /api/v1/providers/gemini/review`. It calls WWClient directly and
+bypasses the local tool-execution loop. The intended Muse path is a
+user-created Custom Connector to a privately tunneled HTTPS endpoint, with
+the WW API key stored in Muse's Secure Credentials Store. The connector
+should expose only the review operation. No tunnel or Custom Connector is
+created by this repository, and the WW change is not yet deployed.
+
+Meta documents Custom Connectors, Secure Credentials Store and user-managed
+permissions here:
+https://www.meta.com/en-gb/help/superintelligence/1687253048996149/
+
+Meta warns that it does not review custom connectors. Treat code/context sent
+for review as external data sharing, require owner approval for sensitive
+material, and keep the provider result as untrusted evidence.
+
 ## Security and correctness rules
 
 Meta's published Muse design uses a separate Sentinel permission authority for connector actions and network egress. The hub cannot reproduce that host-level security boundary inside a Space. It should therefore defer real connector execution to the platform's existing approval/connector path and never store credentials itself.
