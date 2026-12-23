@@ -5910,6 +5910,9 @@ export const Actions = {
     response: z.object({ id: z.number(), duplicate: z.boolean(), state: z.enum(["received", "processing", "processed", "rejected"]) }),
     async handler(ctx, args) {
       requireAgentAuthority(ctx);
+      if (!args.accountRef.trim() || !args.destination.trim()) {
+        throw new Error("Connector operation proposals require an explicit account reference and destination.");
+      }
       const payloadJson = stableJson(args.payload);
       if (payloadJson.length > 64_000) throw new Error("Inbound event payload exceeds 64000 characters.");
       if (/(access.?token|refresh.?token|password|secret|otp|one.?time.?code|card.?number|cvv)/i.test(payloadJson)) {
