@@ -8,7 +8,7 @@ by these actions.
 
 \`\`\`text
 prepareConnectorOperation
-  -> prepared (immutable canonical payload + SHA-256)
+  -> prepared (immutable canonical payload + payload SHA-256 + full-operation approval digest)
   -> owner reviews connector, account, destination, risk, exact payload
   -> approveConnectorOperation (must supply the displayed digest)
   -> approved (approval digest is persisted)
@@ -24,9 +24,10 @@ prepareConnectorOperation
 ## Safety and invariants
 
 - Every operation is proposed first. No direct execution action exists.
-- Approval is owner-only and bound to the canonical SHA-256 digest of the
-  exact payload. Reusing an operation key with a different payload,
-  destination, account or risk is rejected.
+- Approval is owner-only and bound to a SHA-256 digest over the complete
+  operation envelope: connector, operation, account, destination, permission
+  scope, risk and payload hash. Reusing an operation key with any different
+  field is rejected.
 - Payloads are bounded to 32 KB and obvious credential/payment fields are
   rejected. Provider receipts are bounded separately.
 - Approval expires after 24 hours. Execution claims have bounded leases and
