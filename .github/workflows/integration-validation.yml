@@ -7,6 +7,7 @@ on:
       - "server/src/actions.ts"
       - "server/src/connector-operations.ts"
       - "server/src/gemini-review.ts"
+      - "scripts/verify-space-sdk.sh"
       - "server/src/catalog.ts"
       - "server/src/schema.ts"
       - "drizzle/**"
@@ -42,5 +43,7 @@ jobs:
           bun-version: "1.3.10"
       - name: Parse Space action bundle without resolving host-only imports
         run: bun build server/src/actions.ts --target=bun --external '*' --outfile=/tmp/muse-actions.js
+      - name: Validate host SDK verification script syntax
+        run: bash -n scripts/verify-space-sdk.sh
       - name: Run integration persistence and catalogue tests
         run: bun test tests/integration-outbox.test.ts tests/connector-operations.test.ts tests/connector-catalog.test.ts
