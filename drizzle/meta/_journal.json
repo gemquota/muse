@@ -71,6 +71,13 @@
       "when": 1797983147689,
       "tag": "0010_drawer_item_icon",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1798070400000,
+      "tag": "0011_central_integration_outbox",
+      "breakpoints": true
     }
   ]
 }

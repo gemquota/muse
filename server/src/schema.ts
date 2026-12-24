@@ -7,7 +7,7 @@
 // (JSON): goal progress/target date, connector status date, space slug
 // placement, etc.
 
-import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { integer, sqliteTable, text, uniqueIndex, index } from "drizzle-orm/sqlite-core";
 
 export const folders = sqliteTable("folders", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -262,6 +262,104 @@ export const drawerItems = sqliteTable("drawer_items", {
     .notNull()
     .$defaultFn(() => new Date()),
 });
+
+
+
+// Cross-system references are mappings, not copies of the source records.
+// Credentials and authorization claims must never be stored in these rows.
+export const integrationLinks = sqliteTable(
+  "integration_links",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    localSystem: text("local_system").notNull().default("muse"),
+    localType: text("local_type").notNull(),
+    localId: text("local_id").notNull(),
+    externalSystem: text("external_system").notNull(),
+    externalType: text("external_type").notNull(),
+    externalId: text("external_id").notNull(),
+    relationship: text("relationship").notNull().default("references"),
+    syncPolicy: text("sync_policy", {
+      enum: ["reference_only", "inbound_projection", "bidirectional_controlled"],
+    }).notNull().default("reference_only"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("integration_links_unique_pair_idx").on(
+      table.localSystem,
+      table.localType,
+      table.localId,
+      table.externalSystem,
+      table.externalType,
+      table.externalId,
+      table.relationship,
+    ),
+    index("integration_links_external_lookup_idx").on(
+      table.externalSystem,
+      table.externalType,
+      table.externalId,
+    ),
+  ],
+);
+
+export const INTEGRATION_OUTBOX_STATES = [
+  "pending",
+  "processing",
+  "delivered",
+  "dead_letter",
+] as const;
+export type IntegrationOutboxState =
+  (typeof INTEGRATION_OUTBOX_STATES)[number];
+
+// Transactional outbox. Producers append an event in the same database
+// transaction as the source-state mutation. Payloads must be minimized and
+// must not contain credentials or full privileged task instructions.
+export const integrationOutbox = sqliteTable(
+  "integration_outbox",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    eventId: text("event_id").notNull(),
+    eventType: text("event_type").notNull(),
+    schemaVersion: text("schema_version").notNull().default("1"),
+    aggregateType: text("aggregate_type").notNull(),
+    aggregateId: text("aggregate_id").notNull(),
+    aggregateSequence: integer("aggregate_sequence"),
+    correlationId: text("correlation_id").notNull().default(""),
+    idempotencyKey: text("idempotency_key").notNull(),
+    payloadJson: text("payload_json").notNull().default("{}"),
+    state: text("state", { enum: INTEGRATION_OUTBOX_STATES })
+      .notNull()
+      .default("pending"),
+    attempts: integer("attempts").notNull().default(0),
+    maxAttempts: integer("max_attempts").notNull().default(8),
+    leaseToken: text("lease_token"),
+    leaseExpiresAt: integer("lease_expires_at", { mode: "timestamp_ms" }),
+    nextAttemptAt: integer("next_attempt_at", { mode: "timestamp_ms" }),
+    lastError: text("last_error").notNull().default(""),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    deliveredAt: integer("delivered_at", { mode: "timestamp_ms" }),
+  },
+  (table) => [
+    uniqueIndex("integration_outbox_event_id_idx").on(table.eventId),
+    uniqueIndex("integration_outbox_idempotency_idx").on(table.idempotencyKey),
+    index("integration_outbox_pending_idx").on(
+      table.state,
+      table.nextAttemptAt,
+      table.id,
+    ),
+    index("integration_outbox_aggregate_idx").on(
+      table.aggregateType,
+      table.aggregateId,
+      table.aggregateSequence,
+    ),
+  ],
+);
 
 export const meta = sqliteTable("meta", {
   key: text("key").primaryKey(),
