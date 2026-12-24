@@ -6256,11 +6256,21 @@ export const Actions = {
       )).limit(1);
       if (!row) throw new Error("Unknown Gemini review callback; no matching queued review exists.");
       const meta = parseMeta(row.meta);
-      if (meta.provider !== "ww-gemini-web" || meta.reviewId !== args.reviewId || meta.reviewStatus !== "queued") {
-        throw new Error("Gemini review callback does not match a pending WW review.");
+      if (meta.provider !== "ww-gemini-web" || meta.reviewId !== args.reviewId) {
+        throw new Error("Gemini review callback does not match a WW review record.");
       }
       if (args.status === "completed" && !args.response.trim()) {
         throw new Error("A completed Gemini review must include the provider response.");
+      }
+      const responseSha256 = await sha256Hex(args.response);
+      if (meta.reviewStatus !== "queued") {
+        const sameResult =
+          meta.reviewStatus === args.status &&
+          meta.responseSha256 === responseSha256 &&
+          meta.providerEvidence === args.evidence &&
+          (args.conversationId === undefined || args.conversationId === null || meta.conversationId === args.conversationId);
+        if (sameResult) return { ok: true, status: args.status };
+        throw new Error("Gemini review has already been completed with a different outcome.");
       }
       const prompt = typeof meta.prompt === "string" ? meta.prompt : "";
       const body = [
@@ -6279,6 +6289,7 @@ export const Actions = {
         status: args.status === "completed" ? "reviewed" : `review-${args.status}`,
         metaPatch: {
           reviewStatus: args.status,
+          responseSha256,
           ...(args.conversationId ? { conversationId: args.conversationId } : {}),
           providerEvidence: args.evidence,
           completedAt: new Date().toISOString(),
