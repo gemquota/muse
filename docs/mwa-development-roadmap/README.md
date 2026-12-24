@@ -60,5 +60,8 @@ The authoritative roadmap, pass specifications, pass outcome reports and program
 ## Pass outcomes
 - [Pass 1 outcome: Muse App capability audit](outcomes/pass-01.md)
 - [Pass 2 outcome: MWA repository and architecture audit](outcomes/pass-02.md)
+- [Pass 3 outcome: Feature parity specification](outcomes/pass-03.md)
+- [Pass 4 outcome: Shared architecture foundation](outcomes/pass-04.md)
+- [Pass 5 outcome: Application shell and navigation](outcomes/pass-05.md)
 
 Pass specifications are plans. Outcome reports record what was actually inspected, implemented and verified. Do not mark a pass complete based on source declarations, documentation or unverified claims.
