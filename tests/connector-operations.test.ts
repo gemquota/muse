@@ -18,6 +18,7 @@ describe("connector operation intent migration", () => {
   });
 });
 
+import { assertGeminiReviewCallbackToken } from "../server/src/gemini-review";
 import {
   assertConnectorApprovalBinding,
   assertConnectorLease,
@@ -86,5 +87,13 @@ describe("connector operation lifecycle guards", () => {
     expect(() => assertIndependentConnectorVerification({ ...valid, executorIdentity: "owner" })).toThrow(/independently/);
     expect(() => assertIndependentConnectorVerification({ ...valid, observedAtMs: 9_000 })).toThrow(/after dispatch/);
     expect(() => assertIndependentConnectorVerification({ ...valid, observedAtMs: 13_000 })).toThrow(/future/);
+  });
+});
+
+describe("WW Gemini review callback authentication", () => {
+  test("accepts only the hash of the review-specific callback token", () => {
+    expect(() => assertGeminiReviewCallbackToken("sha256-token", "sha256-token")).not.toThrow();
+    expect(() => assertGeminiReviewCallbackToken("sha256-token", "other-token")).toThrow(/invalid/);
+    expect(() => assertGeminiReviewCallbackToken("", "sha256-token")).toThrow(/invalid/);
   });
 });
