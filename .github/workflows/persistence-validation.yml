@@ -1,0 +1,31 @@
+name: Muse persistence validation
+
+on:
+  push:
+    branches: ["feat/central-integration-outbox"]
+    paths:
+      - "drizzle/0011_central_integration_outbox.sql"
+      - "tests/integration-outbox.test.ts"
+      - ".github/workflows/persistence-validation.yml"
+  pull_request:
+    paths:
+      - "drizzle/0011_central_integration_outbox.sql"
+      - "tests/integration-outbox.test.ts"
+      - ".github/workflows/persistence-validation.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  persistence-validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Install Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.10"
+      - name: Run persistence migration tests
+        run: bun test tests/integration-outbox.test.ts
