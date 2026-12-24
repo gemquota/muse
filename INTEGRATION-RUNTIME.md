@@ -27,6 +27,8 @@ is deliberately not represented as a substitute.
 
 ## WW Gemini Web review through the Space SDK
 
+Follow [the WW Gemini review setup and acceptance runbook](docs/WW-GEMINI-REVIEW-SETUP.md) for connector import, private-route requirements and the live acceptance sequence.
+
 The Space-facing entry point is the native `requestGeminiReview` action. It
 uses the supported `ctx.agent.spawnTask` API rather than attempting arbitrary
 network egress from an action handler. The spawned Muse agent calls the
