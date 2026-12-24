@@ -5,6 +5,26 @@ this branch. It deliberately separates persistence, worker orchestration and
 provider transport. A database row is not a webhook, and a lease is not a
 delivery receipt.
 
+## Reproducible host Space SDK validation
+
+The repo intentionally keeps Muse's host-provisioned packages out of Git:
+`@hatch/space-sdk` resolves from
+`/opt/hatch/skills/spaces/ts-runtime/dist/space-sdk.tgz`, the icon bundle
+resolves from the host's `/home/hatch/workspace/space-deps/muse/` archive,
+and the TypeScript path alias for `@space/privileged` resolves to
+`server/.generated/privileged.contract.ts`. These are provisioned/generated
+inside the Muse build environment; ordinary GitHub runners do not have them.
+The SDK source and build contract are documented in
+[obra/muse-skills TypeScript runtime](https://github.com/obra/muse-skills/tree/main/spaces/ts-runtime).
+
+Run `bash scripts/verify-space-sdk.sh` from the Muse Space repository in its
+host build environment. The script checks that all three host artifacts exist,
+installs from the frozen lockfile, runs the repository's actual client/server
+TypeScript checks, and performs the normal client/server build. It exits
+nonzero at the first missing host artifact or failed command. This is the
+required final platform compatibility gate; the GitHub bundle-parse workflow
+is deliberately not represented as a substitute.
+
 ## WW Gemini Web review through the Space SDK
 
 The Space-facing entry point is the native `requestGeminiReview` action. It
