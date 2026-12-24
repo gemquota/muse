@@ -22,6 +22,7 @@ import {
 import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, like, or } from "drizzle-orm";
 import { contracts } from "@space/privileged";
 import * as schema from "./schema";
+import { assertOutboxIdempotencyMatch } from "./integration";
 import { CATALOG_AS_OF, CONNECTOR_CATALOG, CONNECTOR_CATALOG_VERSION, SPACE_CATALOG } from "./catalog";
 import {
   FILES_SEED_AS_OF,
@@ -461,15 +462,15 @@ async function enqueueIntegrationEvent(
   const [existing] = await db.select().from(schema.integrationOutbox)
     .where(eq(schema.integrationOutbox.idempotencyKey, args.idempotencyKey)).limit(1);
   if (!existing) throw new Error("Integration event could not be persisted.");
-  if (!inserted.length && (
-    existing.eventType !== args.eventType ||
-    existing.schemaVersion !== "1" ||
-    existing.aggregateType !== args.aggregateType ||
-    existing.aggregateId !== args.aggregateId ||
-    existing.correlationId !== correlationId ||
-    existing.payloadJson !== payloadJson
-  )) {
-    throw new Error("Outbox idempotency key was reused with different event contents; refusing silent overwrite.");
+  if (!inserted.length) {
+    assertOutboxIdempotencyMatch(existing, {
+      eventType: args.eventType,
+      schemaVersion: "1",
+      aggregateType: args.aggregateType,
+      aggregateId: args.aggregateId,
+      correlationId,
+      payloadJson,
+    });
   }
 }
 
