@@ -1,45 +1,64 @@
-# Muse App to MWA Feature-Parity Matrix
+# Muse Space to MWA Feature-Parity Matrix
 
-**Audit status:** Partial. The current `gemquota/muse` repository is the MWA Space implementation, not the native Muse Android application or a separately identified MWA primary web app. Native behaviour remains unverified. See [Pass 1 outcome](outcomes/pass-01.md).
+**Source baseline:** `gemquota/muse` (Muse Space implementation).  
+**Target product:** `gemquota/mwa` (primary Muse Web App).  
+**Native Muse Android audit:** Not available; all native-only behaviour remains unverified.
 
-## Observed MWA Space surface
+Status meanings: **Source observed** means present in Space source; **Port planned** means target design is mapped but not implemented; **Delegated** means a host/runtime must perform the operation; **Framework only** means lifecycle code exists without a live provider/transport; **Unverified** means evidence is missing.
 
-| Capability ID | Area | Evidence in current Space source | MWA primary equivalent | Native Muse behaviour | Status |
-|---|---|---|---|---|---|
-| SPACE-HOME | Home/workspace overview | `client/src/sections.tsx` HomeSection | Not audited | Unverified | Space observed |
-| CHAT-THREADS | Chats, messages and branching | `client/src/chat.tsx`; `server/src/actions.ts` | Not audited | Unverified | Space observed |
-| CHAT-PEER | Peer Muses and two-way chat sync | `client/src/chat.tsx`; sync/link actions | Not audited | Unverified | Space observed |
-| CHAT-CHANNELS | Channel chat surfaces | `client/src/sections.tsx`; chat classification | Not audited | Unverified | Space observed |
-| CHAT-MAIN-HANDOFF | Handoff to native main chat | `handoffToMainChat`, `reportMainChatHandoff` | Not audited | Unverified | Agent-mediated |
-| SPACE-CATALOG | Space inventory and launch | `client/src/sections.tsx`; launch/report actions | Not audited | Unverified | Agent-mediated |
-| CONTENT-IDEAS | Ideas and promotion | `KindSection`; `promoteIdea` | Not audited | Unverified | Space observed |
-| CONTENT-GOALS | Goals and milestones | `KindSection`; milestone actions | Not audited | Unverified | Space observed |
-| CONTENT-FEED | Feed topics/items, save/dismiss/refresh | `FeedSection`; feed actions | Not audited | Unverified | Agent-mediated refresh |
-| CONTENT-LIBRARY | Library catalogue and sync | `KindSection`; inventory sync | Not audited | Unverified | Space observed |
-| CONNECTOR-CATALOG | Connector inventory/status catalogue | `server/src/catalog.ts`; connector sync | Not audited | Unverified | Historical until synced |
-| CONNECTOR-OPS | Proposed/approved/claimed/executed/verified operation lifecycle | `server/src/connector-operations.ts`; actions | Not audited | Unverified | Framework only; no provider adapters |
-| FILES-SNAPSHOT | Agent-pushed file snapshot and text preview | `client/src/files.tsx`; file actions | Not audited | Unverified | Read-only snapshot |
-| ORGANISATION | Nested folders, search, bulk filing | `client/src/tree.tsx`; folder actions | Not audited | Unverified | Space observed |
-| LAYOUT-CUSTOM | Tile/drawer reorder, resize, hide, custom shortcuts | `client/src/tiles.tsx`, `drawer.tsx`, `layout.tsx` | Not audited | Unverified | Space observed |
-| WORK-TRACKING | Task queue, hierarchy, dispatch, execution, verification | `client/src/work.tsx`; work actions/schema | Not audited | Unverified | Space observed |
-| INTEGRATION-EVENTS | Durable inbox/outbox, leases, retries and dedupe | `INTEGRATION-RUNTIME.md`; schema/actions | Not audited | Unverified | Transport adapter required |
-| GEMINI-WW | Model-only Gemini review via WW | `gemini-review.ts`; setup docs/OpenAPI | Not audited | Unverified | Configuration/deployment not proven |
-| SETTINGS-SYNC | Inventory, file/feed refresh and data controls | `client/src/drawer.tsx`; SettingsSection | Not audited | Unverified | Space observed |
+## Core Space surface
 
-## Native Muse App inventory still required
+| ID | Capability | Source evidence | MWA implementation class | Current status |
+|---|---|---|---|---|
+| SPACE-HOME | Home/workspace overview | `client/src/sections.tsx` HomeSection | Browser-native | Shell overview implemented; real data not connected |
+| NAV-SECTION | Main navigation and drawer | `App.tsx`, `drawer.tsx` | Browser-native | Basic MWA shell implemented; parity details pending |
+| CHAT-MAIN | Main conversation | `chat.tsx`, actions | Browser-native + agent adapter | Port planned |
+| CHAT-THREADS | Thread list/history | `chat.tsx`, actions/schema | Browser-native | Port planned |
+| CHAT-BRANCH | Whole-thread and message branching | `chat.tsx`, actions | Browser-native/shared contract | Port planned |
+| CHAT-PEER | Peer Muse conversations and two-way sync | `chat.tsx`, peer/sync actions | Shared contract + delegated delivery | Host/network adapter required |
+| CHAT-CHANNELS | Channel chat | `sections.tsx`, chat classification | Browser-native + sync adapter | Port planned |
+| CHAT-MAIN-HANDOFF | Ask Gang to publish instruction to real Muse main chat | `handoffToMainChat`, report callback | Host-delegated | Requires Muse host agent and callback identity validation |
+| SPACE-CATALOG | Space inventory, tiles and launch | `sections.tsx`, `tiles.tsx`, launch actions | Browser-native catalogue + host-delegated launch | Catalogue port planned; launch requires host |
+| CONTENT-IDEAS | Ideas and promotion | `KindSection`, promotion actions | Browser-native | Port planned |
+| CONTENT-GOALS | Goals and milestones | `KindSection`, milestone actions | Browser-native | Port planned |
+| CONTENT-FEED | Feed topics/items, save, dismiss, refresh | `FeedSection`, feed actions | Browser-native + research provider | UI port planned; refresh provider required |
+| CONTENT-LIBRARY | Library catalogue and inventory sync | `KindSection`, sync actions | Browser-native + source sync | Port planned |
+| CONNECTOR-CATALOG | Connector catalogue and status | `catalog.ts`, sync actions | Browser-native + adapters | Port planned; catalogue sync required |
+| CONNECTOR-OPS | Propose/approve/reject/claim/execute/verify | `connector-operations.ts`, actions | Shared contract + host/provider adapter | Framework only; provider adapters absent |
+| FILES-SNAPSHOT | Agent-pushed file tree snapshot | `files.tsx`, file actions | Browser-native snapshot viewer | Port planned; not a live filesystem |
+| FILES-PREVIEW | Explicit text preview callback | file actions/callback | Host-delegated | Requires source-side preview provider |
+| ORGANISATION | Nested folders, breadcrumbs, bulk filing, global search | `tree.tsx`, folder actions | Browser-native | Port planned |
+| LAYOUT-TILES | Grid/list, reorder, resize, pin, archive, tile appearance | `tiles.tsx`, layout actions | Browser-native | Port planned |
+| LAYOUT-DRAWER | Reorder/hide/custom drawer entries | `drawer.tsx`, layout actions | Browser-native | Port planned |
+| WORK-TRACKING | Hierarchical work items and lifecycle | `work.tsx`, schema/actions | Browser-native + execution adapters | Port planned |
+| WORK-DISPATCH | Queue/dispatch to Gang or another executor | work actions and receiver contract | Host-delegated | Requires authenticated executor transport |
+| WORK-VERIFY | Independent evidence-based completion | work schema/actions | Shared contract | Must preserve; no self-certifying executor |
+| INTEGRATION-EVENTS | Durable inbox/outbox, lease, retry, dedupe | `INTEGRATION-RUNTIME.md`, schema/actions | Shared contract + transport | Framework only until transport deployed |
+| INVENTORY-SYNC | Sync spaces/chats/goals/connectors/Library | sync actions | Host-delegated | Requires authenticated Muse agent callback |
+| SETTINGS-SYNC | Data controls, inventory/file/feed refresh | SettingsSection/actions | Browser-native + delegated refresh | Port planned |
 
-Capture every native app screen and capability, including (where present): onboarding, account/profile, settings/security, native agent and tool catalogue, memory/knowledge, conversations, Spaces, connectors and permissions, notifications, background execution, voice, camera/media, share sheet, Android intents, file access, offline behaviour, accessibility and device-specific UI.
+## Unified Space data model
 
-For each native capability record:
-- Stable capability ID and user story.
-- Native screen/entry point and exact behaviour.
-- Inputs, outputs, state transitions and persistence.
-- Permissions, account scopes and platform dependencies.
-- Offline/background/lifecycle behaviour.
-- MWA browser equivalent or delegated native operation.
-- Source evidence and reproducible test ID.
-- Status: Unverified, Audited, Planned, In progress, Implemented, Verified, Delegated or Accepted limitation.
+The observed Space has seven content kinds: Space, Chat, Idea, Goal, Connector, Library and Feed topic. All share a unified node/folder model with kind-specific metadata. MWA should preserve stable IDs, parent/folder relationships, ordering, pin/archive state, timestamps and provenance. Schema divergence requires a versioned migration and compatibility tests.
 
-## Product repository status
+## MWA product extensions
 
-No separate `mwa` repository was identified by the connected GitHub search scoped to `gemquota`. The MWA primary web-app implementation remains unaudited. Do not conflate it with this Space repository.
+| ID | Capability | MWA target | Status |
+|---|---|---|---|
+| MWA-AGENTS | Cross-system agent registry and capability manifests | Browser-native registry backed by authenticated adapters | Planned |
+| MWA-ORCHESTRATION | Delegate and coordinate work across Muse, WW, Central and MCP | MWA control plane; owning host executes | Planned |
+| MWA-ACTIVITY | Unified event timeline and execution evidence | Append-only evidence projections | Planned |
+| MWA-ADMIN | Users, roles, policies, scopes, audit and revocation | MWA API/admin service | Planned |
+| MWA-MCP | MCP server/connector discovery and management | Adapter registry with explicit authorization | Planned |
+| MWA-AUTOMATION | Scheduled and conditional workflows | Scheduler + durable execution records | Planned |
+| MWA-KNOWLEDGE | Cross-source search and knowledge graph/index | Permission-filtered retrieval with source provenance | Planned |
+
+## Native Muse audit still required
+
+Capture native onboarding/account/profile, settings/security, agent/tool catalogue, memory/knowledge, conversations, Spaces, connectors/permissions, notifications, background execution, voice, camera/media, Android intents, share sheet, file access, offline behaviour, accessibility and lifecycle handling.
+
+For each native capability record a stable ID, entry point, behaviour, input/output, persistence, permission scope, background/offline semantics, browser equivalent/delegation path, source evidence and reproducible test.
+
+## Current target implementation
+
+The first MWA shell and navigation exist in `gemquota/mwa`; no Space feature beyond a shell overview is yet ported. See [Pass 5 outcome](outcomes/pass-05.md) and [porting contract](../PORTING-AND-COMPATIBILITY.md).
