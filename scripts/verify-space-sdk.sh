@@ -19,7 +19,10 @@ command -v bun >/dev/null 2>&1 || {
 # These are host-provisioned artifacts, not public npm packages.
 require_file "/opt/hatch/skills/spaces/ts-runtime/dist/space-sdk.tgz"
 require_file "/home/hatch/workspace/space-deps/muse/dbcbef5279ca43f741c22090b70270ed06ae62713bc9dd82ca9e2d4d3269be0957e043296df95c74182b813a17da3ef507762fba02bf347dc119493e13fa7f17.tgz"
-require_file "$ROOT/server/.generated/privileged.contract.ts"
+if [[ ! -f "$ROOT/server/.generated/privileged.contract.ts" && ! -f "$ROOT/server/.generated/privileged.contract.d.ts" && ! -f "$ROOT/server/.generated/privileged.contract.js" ]]; then
+  echo "MISSING: server/.generated/privileged.contract (host-generated TypeScript contract)" >&2
+  exit 2
+fi
 
 echo "Installing against the host-provisioned Space SDK and icon bundle..."
 bun install --frozen-lockfile
