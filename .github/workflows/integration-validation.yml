@@ -5,16 +5,20 @@ on:
     branches: ["feat/muse-integration-stack"]
     paths:
       - "server/src/actions.ts"
+      - "server/src/catalog.ts"
       - "server/src/schema.ts"
       - "drizzle/**"
+      - "tests/connector-catalog.test.ts"
       - "tests/integration-outbox.test.ts"
       - "tests/connector-operations.test.ts"
       - ".github/workflows/integration-validation.yml"
   pull_request:
     paths:
       - "server/src/actions.ts"
+      - "server/src/catalog.ts"
       - "server/src/schema.ts"
       - "drizzle/**"
+      - "tests/connector-catalog.test.ts"
       - "tests/integration-outbox.test.ts"
       - "tests/connector-operations.test.ts"
       - ".github/workflows/integration-validation.yml"
@@ -36,5 +40,5 @@ jobs:
           bun-version: "1.3.10"
       - name: Parse Space action bundle without resolving host-only imports
         run: bun build server/src/actions.ts --target=bun --external '*' --outfile=/tmp/muse-actions.js
-      - name: Run integration persistence tests
-        run: bun test tests/integration-outbox.test.ts tests/connector-operations.test.ts
+      - name: Run integration persistence and catalogue tests
+        run: bun test tests/integration-outbox.test.ts tests/connector-operations.test.ts tests/connector-catalog.test.ts
