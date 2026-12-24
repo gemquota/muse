@@ -23,6 +23,12 @@ import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, like, or } from 
 import { contracts } from "@space/privileged";
 import * as schema from "./schema";
 import { assertOutboxIdempotencyMatch } from "./integration";
+import {
+  assertConnectorApprovalBinding,
+  assertConnectorLease,
+  assertIndependentConnectorVerification,
+  resolveConnectorExecutionOutcome,
+} from "./connector-operations";
 import { CATALOG_AS_OF, CONNECTOR_CATALOG, CONNECTOR_CATALOG_VERSION, SPACE_CATALOG } from "./catalog";
 import {
   FILES_SEED_AS_OF,
@@ -6407,10 +6413,15 @@ export const Actions = {
       if (row.expiresAt.getTime() <= Date.now()) throw new Error("Connector operation proposal has expired.");
       const actualPayloadHash = await sha256Hex(stableJson(parseJsonObject(row.payloadJson)));
       const actualDigest = await sha256Hex(stableJson({ connectorKey: row.connectorKey, operation: row.operation, accountRef: row.accountRef, destination: row.destination, permissionScope: row.permissionScope, risk: row.risk, payloadSha256: actualPayloadHash }));
-      if (actualPayloadHash !== row.payloadSha256 || actualDigest !== row.approvalDigest || args.approvalDigest !== actualDigest ||
-          (row.status === "approved" && row.approvedDigest !== actualDigest)) {
-        throw new Error("Payload changed or approval digest does not match; refusing approval.");
-      }
+      assertConnectorApprovalBinding({
+        storedPayloadHash: row.payloadSha256,
+        actualPayloadHash,
+        storedApprovalDigest: row.approvalDigest,
+        actualApprovalDigest: actualDigest,
+        submittedApprovalDigest: args.approvalDigest,
+        status: row.status,
+        approvedDigest: row.approvedDigest,
+      });
       if (row.status === "prepared") {
         const now = new Date();
         const updated = await db.update(schema.connectorOperations).set({
@@ -6553,20 +6564,21 @@ export const Actions = {
       }
       const db = ctx.db<typeof schema>();
       const [row] = await db.select().from(schema.connectorOperations).where(eq(schema.connectorOperations.id, args.id)).limit(1);
-      if (!row || row.status !== "processing" || row.leaseToken !== args.leaseToken ||
-          !row.leaseExpiresAt || row.leaseExpiresAt.getTime() <= Date.now()) {
-        throw new Error("Operation lease is missing, expired or superseded.");
-      }
-      const retryExhausted = args.outcome === "retry" && row.attempts >= row.maxAttempts;
-      const status = args.outcome === "succeeded" ? "verification_pending"
-        : args.outcome === "failed" || retryExhausted ? "failed"
-          : args.outcome === "retry" ? "approved" : "outcome_unknown";
+      if (!row) throw new Error("Operation lease is missing, expired or superseded.");
+      assertConnectorLease({
+        status: row.status,
+        storedLeaseToken: row.leaseToken,
+        storedLeaseExpiresAtMs: row.leaseExpiresAt?.getTime() ?? null,
+        submittedLeaseToken: args.leaseToken,
+        nowMs: Date.now(),
+      });
       const now = new Date();
-      const retryDelayMs = Math.min(60 * 60 * 1000, 1000 * 2 ** Math.min(row.attempts, 12));
+      const resolution = resolveConnectorExecutionOutcome(args.outcome, row.attempts, row.maxAttempts, now.getTime());
+      const { status, retryExhausted } = resolution;
       const updated = await db.update(schema.connectorOperations).set({
         status, receiptJson,
         outcomeEvidence: retryExhausted ? "Retry limit exceeded: " + args.evidence : args.evidence,
-        nextAttemptAt: args.outcome === "retry" && !retryExhausted ? new Date(now.getTime() + retryDelayMs) : null,
+        nextAttemptAt: resolution.nextAttemptAtMs === null ? null : new Date(resolution.nextAttemptAtMs),
         leaseToken: null, leaseExpiresAt: null, updatedAt: now,
       }).where(and(
         eq(schema.connectorOperations.id, row.id), eq(schema.connectorOperations.status, "processing"),
@@ -6590,11 +6602,13 @@ export const Actions = {
       const db = ctx.db<typeof schema>();
       const [row] = await db.select().from(schema.connectorOperations).where(eq(schema.connectorOperations.id, args.id)).limit(1);
       if (!row || row.status !== "verification_pending") throw new Error("Only a provider-success result can be verified.");
-      if (row.executorIdentity === "owner") throw new Error("The owner cannot independently verify an operation executed under the owner identity.");
       const observedAt = new Date(args.observedAt);
-      if (!row.dispatchedAt || observedAt.getTime() < row.dispatchedAt.getTime() || observedAt.getTime() > Date.now()) {
-        throw new Error("Verification observation must be after dispatch and not in the future.");
-      }
+      assertIndependentConnectorVerification({
+        executorIdentity: row.executorIdentity,
+        dispatchedAtMs: row.dispatchedAt?.getTime() ?? null,
+        observedAtMs: observedAt.getTime(),
+        nowMs: Date.now(),
+      });
       const updated = await db.update(schema.connectorOperations).set({
         status: "verified", verifierIdentity: "owner",
         outcomeEvidence: `Observed ${observedAt.toISOString()}: ${args.evidence}`, verifiedAt: new Date(), updatedAt: new Date(),
