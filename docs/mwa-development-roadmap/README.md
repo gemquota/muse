@@ -1,6 +1,6 @@
 # MWA Development Programme
 
-The authoritative roadmap, pass specifications, pass outcome reports and programme governance for MWA.
+The authoritative roadmap, pass specifications, pass outcome reports and programme governance for MWA. Product split: `gemquota/muse` is the direct Muse Space local-repository copy; `gemquota/mwa` is the primary Muse Web App, a web port of Muse Space with extended integrations and capabilities.
 
 - [Full roadmap](ROADMAP.md)
 - [Architecture](ARCHITECTURE.md)

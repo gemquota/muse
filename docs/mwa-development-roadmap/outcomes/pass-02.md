@@ -23,10 +23,10 @@ The key architecture correction is to treat MWA as the primary product and MWA S
 | MWA Space | `gemquota/muse` @ `4c572ea` | Space-hosted workspace hub, integration contracts and action lifecycle | High for source inventory; no host runtime proof |
 | WW | `gemquota/ww` @ `bcee62c` | Local terminal/browser Gemini runtime, tools, approval, RAB | High for source; deployment needs fresh device evidence |
 | Central | `gemquota/central` @ `850ca69` | File-backed agent coordination, knowledge, dashboard and validators | High for source; no live bridge |
-| Primary MWA | Not identified in `gemquota` repository search | Intended primary product | Blocked |
+| Primary MWA | `gemquota/mwa` (empty repository at audit time) | Muse Space web port plus extended integrations/capabilities | Identified; implementation absent |
 | Native Muse Android | Not identified in inspected repository set | Native app and native agent | Blocked |
 
-Repository search for `mwa user:gemquota` returned no repositories. `gemquota/central` was found and its main tree was readable. The audit did not search every GitHub owner or private organization.
+The initial repository search preceded the user's clarification. A direct repository metadata lookup confirms `gemquota/mwa` exists, is named “Muse Web App”, and is empty at the time of inspection. `gemquota/central` was found and its main tree was readable.
 
 ## 2. Reusable implementation
 
@@ -105,7 +105,7 @@ The Central dashboard's Muse Space regression test also asserts honest capabilit
 
 ### Critical
 
-- Primary MWA repository/application is unidentified. There is no safe basis to claim the primary product exists or to begin parity work against its current code.
+- The primary MWA repository is identified but empty. There is no implementation baseline to audit or extend until the Muse Space web port is seeded into it.
 - Native Muse Android source or a structured live feature audit is unavailable. Native parity cannot be measured.
 - No authenticated, deployed bridge has been demonstrated between MWA Space and Central.
 - Existing WW-to-Space Gemini review is model-only. Full WW access requires a broader authenticated capability interface that preserves WW local approval and RAB policy.
@@ -120,7 +120,7 @@ The Central dashboard's Muse Space regression test also asserts honest capabilit
 
 ## 6. Recommended implementation order
 
-1. Identify or create the primary MWA repository and establish its build/deployment baseline.
+1. Seed `gemquota/mwa` with the Muse Space web port as its baseline, preserving `gemquota/muse` as the direct Muse Space local-repository copy; then establish MWA-specific build/deployment baselines.
 2. Obtain native Muse source or complete a structured live native feature audit.
 3. Freeze the canonical capability manifest and ownership model across MWA, MWA Space, Muse, WW and Central.
 4. Implement the authenticated bridge primitives: principal mapping, delegated scopes, operation authorization, stable resource links, event outbox/inbox, idempotency, replay, revocation and audit.

@@ -3,9 +3,9 @@
 ## Ownership
 | Component | Responsibility |
 |---|---|
-| MWA | Primary product: complete web Muse experience, expanded workflows, dashboard, orchestration, integrations and administration. |
-| MWA Space | Shared Space implementation and authenticated capability gateway connecting Muse with MWA, WW and Central. Not a duplicated MWA product. |
-| Muse | Native Android application, native agent and Android-specific execution. |
+| MWA | Primary product: web port of Muse Space, extended with full integrations, orchestration, administration and capabilities beyond the Space baseline. |
+| Muse Space (repository: `gemquota/muse`) | Canonical/local Space implementation and source baseline. The `gemquota/muse` repository remains a direct copy of the Muse Space local repository; it is not the primary MWA product. |
+| Muse | Native Android application, native agent and Android-specific execution; hosts/uses the Muse Space implementation. |
 | WW | Gemini web-session integration, local terminal, Android remote UI/RAB and connected MCP tools. |
 | Central | Multi-agent coordination and cross-agent work management. |
 
@@ -14,7 +14,7 @@
 ```mermaid
 flowchart TB
  MWA[MWA: primary product]
- SPACE[MWA Space: capability gateway]
+ SPACE[Muse Space: shared implementation]
  MUSE[Muse: native Android + agent]
  WW[WW: Gemini, terminal, Android/RAB, MCP]
  CENTRAL[Central: multi-agent coordination]
