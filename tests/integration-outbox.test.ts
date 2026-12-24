@@ -145,8 +145,8 @@ describe("outbox idempotency invariant", () => {
     )).toThrow(/different event contents/);
     expect(() => assertOutboxIdempotencyMatch(
       { ...event },
-      { ...event, destination: "different" },
-    )).not.toThrow();
+      { ...event, correlationId: "different" },
+    )).toThrow(/different event contents/);
     expect(() => assertOutboxIdempotencyMatch(
       { ...event },
       { ...event, aggregateId: "43" },
