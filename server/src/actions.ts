@@ -443,20 +443,34 @@ async function enqueueIntegrationEvent(
     throw new Error("Integration event payload exceeds 64000 characters.");
   }
   const db = ctx.db<typeof schema>();
-  await db.insert(schema.integrationOutbox).values({
+  const correlationId = args.correlationId ?? "";
+  const inserted = await db.insert(schema.integrationOutbox).values({
     eventId: crypto.randomUUID(),
     eventType: args.eventType,
     schemaVersion: "1",
     aggregateType: args.aggregateType,
     aggregateId: args.aggregateId,
-    correlationId: args.correlationId ?? "",
+    correlationId,
     idempotencyKey: args.idempotencyKey,
     payloadJson,
     state: "pending",
     attempts: 0,
     maxAttempts: 8,
     lastError: "",
-  }).onConflictDoNothing();
+  }).onConflictDoNothing().returning({ id: schema.integrationOutbox.id });
+  const [existing] = await db.select().from(schema.integrationOutbox)
+    .where(eq(schema.integrationOutbox.idempotencyKey, args.idempotencyKey)).limit(1);
+  if (!existing) throw new Error("Integration event could not be persisted.");
+  if (!inserted.length && (
+    existing.eventType !== args.eventType ||
+    existing.schemaVersion !== "1" ||
+    existing.aggregateType !== args.aggregateType ||
+    existing.aggregateId !== args.aggregateId ||
+    existing.correlationId !== correlationId ||
+    existing.payloadJson !== payloadJson
+  )) {
+    throw new Error("Outbox idempotency key was reused with different event contents; refusing silent overwrite.");
+  }
 }
 
 async function sha256Hex(value: string): Promise<string> {
