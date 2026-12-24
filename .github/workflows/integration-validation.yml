@@ -1,0 +1,52 @@
+name: Muse integration validation
+
+on:
+  push:
+    branches: ["feat/muse-integration-stack"]
+    paths:
+      - "server/src/actions.ts"
+      - "server/src/connector-operations.ts"
+      - "server/src/gemini-review.ts"
+      - "scripts/verify-space-sdk.sh"
+      - "server/src/catalog.ts"
+      - "server/src/schema.ts"
+      - "drizzle/**"
+      - "tests/connector-catalog.test.ts"
+      - "tests/integration-outbox.test.ts"
+      - "tests/connector-operations.test.ts"
+      - ".github/workflows/integration-validation.yml"
+  pull_request:
+    paths:
+      - "server/src/actions.ts"
+      - "server/src/connector-operations.ts"
+      - "server/src/gemini-review.ts"
+      - "scripts/verify-space-sdk.sh"
+      - "server/src/catalog.ts"
+      - "server/src/schema.ts"
+      - "drizzle/**"
+      - "tests/connector-catalog.test.ts"
+      - "tests/integration-outbox.test.ts"
+      - "tests/connector-operations.test.ts"
+      - ".github/workflows/integration-validation.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  integration-validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Install Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.10"
+      - name: Parse Space action bundle without resolving host-only imports
+        run: bun build server/src/actions.ts --target=bun --external '*' --outfile=/tmp/muse-actions.js
+      - name: Validate host SDK verification script syntax
+        run: bash -n scripts/verify-space-sdk.sh
+      - name: Run integration persistence and catalogue tests
+        run: bun test tests/integration-outbox.test.ts tests/connector-operations.test.ts tests/connector-catalog.test.ts

@@ -19,10 +19,18 @@ import {
   type ActionsModule,
   type Ctx,
 } from "@hatch/space-sdk";
-import { and, asc, desc, eq, inArray, like } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, like, or } from "drizzle-orm";
 import { contracts } from "@space/privileged";
 import * as schema from "./schema";
-import { CATALOG_AS_OF, CONNECTOR_CATALOG, SPACE_CATALOG } from "./catalog";
+import { assertOutboxIdempotencyMatch } from "./integration";
+import { assertGeminiReviewCallbackReplay, assertGeminiReviewCallbackToken } from "./gemini-review";
+import {
+  assertConnectorApprovalBinding,
+  assertConnectorLease,
+  assertIndependentConnectorVerification,
+  resolveConnectorExecutionOutcome,
+} from "./connector-operations";
+import { CATALOG_AS_OF, CONNECTOR_CATALOG, CONNECTOR_CATALOG_VERSION, SPACE_CATALOG } from "./catalog";
 import {
   FILES_SEED_AS_OF,
   FILES_SEED_ENTRIES,
@@ -255,6 +263,24 @@ function requireAgentAuthority(ctx: Ctx) {
   }
 }
 
+function authorizedAgentIdentity(ctx: Ctx): string {
+  const viewer = ctx.viewer;
+  if (!viewer) return "unknown";
+  if (viewer.isOwner) return "owner";
+  const museId = viewer.source === "peer"
+    ? viewer.museId
+    : viewer.source === "local"
+      ? viewer.onBehalfOf?.museId
+      : undefined;
+  return museId ? `muse:${museId}` : "authorized-agent";
+}
+
+function requireOwnerAuthority(ctx: Ctx) {
+  if (!ctx.viewer?.isOwner) {
+    throw new Error("Only the Space owner can approve, reject or verify connector operations.");
+  }
+}
+
 const folderOut = z.object({
   id: z.number(),
   parentId: z.number().nullable(),
@@ -407,6 +433,73 @@ function gangTaskDocument(row: typeof schema.workItems.$inferSelect) {
       verification_status: work.verificationStatus,
     },
   };
+}
+
+async function enqueueIntegrationEvent(
+  ctx: Ctx,
+  args: {
+    eventType: string;
+    aggregateType: string;
+    aggregateId: string;
+    idempotencyKey: string;
+    payload: Record<string, unknown>;
+    correlationId?: string;
+  },
+): Promise<void> {
+  const payloadJson = stableJson(args.payload);
+  if (payloadJson.length > 64_000) {
+    throw new Error("Integration event payload exceeds 64000 characters.");
+  }
+  const db = ctx.db<typeof schema>();
+  const correlationId = args.correlationId ?? "";
+  const inserted = await db.insert(schema.integrationOutbox).values({
+    eventId: crypto.randomUUID(),
+    eventType: args.eventType,
+    schemaVersion: "1",
+    aggregateType: args.aggregateType,
+    aggregateId: args.aggregateId,
+    correlationId,
+    idempotencyKey: args.idempotencyKey,
+    payloadJson,
+    state: "pending",
+    attempts: 0,
+    maxAttempts: 8,
+    lastError: "",
+  }).onConflictDoNothing().returning({ id: schema.integrationOutbox.id });
+  const [existing] = await db.select().from(schema.integrationOutbox)
+    .where(eq(schema.integrationOutbox.idempotencyKey, args.idempotencyKey)).limit(1);
+  if (!existing) throw new Error("Integration event could not be persisted.");
+  if (!inserted.length) {
+    assertOutboxIdempotencyMatch(existing, {
+      eventType: args.eventType,
+      schemaVersion: "1",
+      aggregateType: args.aggregateType,
+      aggregateId: args.aggregateId,
+      correlationId,
+      payloadJson,
+    });
+  }
+}
+
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+const SENSITIVE_FIELD_NAMES = new Set([
+  "token", "accesstoken", "refreshtoken", "bearertoken", "password",
+  "secret", "clientsecret", "secretkey", "privatekey", "otp",
+  "onetimecode", "cardnumber", "cvv", "apikey", "authorization",
+  "cookie", "sessioncookie", "secure1psid", "credential", "credentials",
+]);
+
+function containsSensitiveField(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(containsSensitiveField);
+  if (!value || typeof value !== "object") return false;
+  return Object.entries(value as Record<string, unknown>).some(([key, nested]) => {
+    const normalized = key.replace(/[^a-z0-9]/gi, "").toLowerCase();
+    return SENSITIVE_FIELD_NAMES.has(normalized) || containsSensitiveField(nested);
+  });
 }
 
 function stableJson(value: unknown): string {
@@ -1340,6 +1433,59 @@ async function upsertExternal(
   return "updated";
 }
 
+// Versioned connector metadata refresh. This adds capability direction and
+// risk metadata without changing a user's live connection status, folders,
+// pins, archives or edited descriptions. Status is only changed by an
+// inventory callback that actually checked the account.
+async function ensureConnectorCatalog(ctx: Ctx) {
+  const meta = await getMeta(ctx);
+  const marker = `connector_catalog_v${CONNECTOR_CATALOG_VERSION}`;
+  if (meta.get(marker) === "1") return;
+  const db = ctx.db<typeof schema>();
+  for (const connector of CONNECTOR_CATALOG) {
+    const [existing] = await db.select().from(schema.nodes).where(
+      and(eq(schema.nodes.kind, "connector"), eq(schema.nodes.externalKey, connector.key)),
+    ).limit(1);
+    const existingMeta = existing ? parseMeta(existing.meta) : {};
+    const inbound = connector.directions.includes("inbound")
+      ? connector.capabilities.filter((cap) =>
+          /^(search|read|watch|list|free-busy|lookup|receive|monitor|compare|track|trigger|subscribe|poll|ingest|import)/.test(cap),
+        )
+      : [];
+    const outbound = connector.directions.includes("outbound")
+      ? connector.capabilities.filter((cap) =>
+          /^(draft|send|reply|forward|create|update|edit|publish|purchase|cancel|book|share|append|commit|review|merge|deploy|promote|rollback|refund|charge|schedule|moderate|approve|submit|control|prepare|invite|request|authorise|authorize|notify|comment|manage)/.test(cap),
+        )
+      : [];
+    const body = [
+      connector.blurb,
+      `Inbound: ${inbound.length ? inbound.join(", ") : "not catalogued"}.`,
+      `Outbound: ${outbound.length ? outbound.join(", ") : "not catalogued"}.`,
+      `Availability: ${connector.availability.replaceAll("-", " ")}; verify in the live account.`,
+      `Risk class: ${connector.risk.replaceAll("-", " ")}.`,
+    ].join("\n");
+    await upsertExternal(ctx, "connector", connector.key, {
+      title: connector.name,
+      body,
+      ...(!existing ? { status: connector.status } : {}),
+      metaPatch: {
+        catalogVersion: CONNECTOR_CATALOG_VERSION,
+        directions: connector.directions,
+        capabilities: connector.capabilities,
+        availability: connector.availability,
+        risk: connector.risk,
+        statusSource: existingMeta.statusSource ?? connector.statusSource,
+        ...(existingMeta.statusAsOf
+          ? { statusAsOf: existingMeta.statusAsOf }
+          : connector.statusSource === "reported-at-build"
+            ? { statusAsOf: "2026-12-22" }
+            : {}),
+      },
+    });
+  }
+  await setMeta(ctx, { [marker]: "1" });
+}
+
 // ---- Files snapshot (read-only v1, idea 226 phase 2) ---------------------
 //
 // The Space runtime is isolated from the VM, so Files is an agent-pushed
@@ -1479,11 +1625,11 @@ async function spawnInventorySync(
     `1. spaces: every Space he has — slug, name, description (leave Court's description blank; its detail stays in Court). Set host to "Dayne" for his own Spaces; for shared/peer Spaces set host to whose side it lives on (e.g. "Gem Quota") and include spaceId when you know it: slug alone is not unique across hosts, and identity is host + space id where known.`,
     `2. chats: his recent Muse chats/side chats, including connection chats with other Muses/people — a stable externalKey per chat (the real chat id whenever you have it; two-way message delivery depends on identifying the exact chat later, so never invent an id — fall back to a slug of the title only when no id exists), title. Cap at the 50 most recent. Skip Court.`,
     `3. goals: his tracked goals — stable externalKey, title, status, and a one-line body if known.`,
-    `4. connectors: each connector you can verify — key (lowercase, hyphenated, e.g. "google-calendar"), status "connected" or "not-connected". Only include ones you actually checked.`,
+    `4. connectors: each connector you can verify — key (lowercase, hyphenated), status "connected" or "not-connected", directions ["inbound","outbound"] as actually supported, capabilities as exact operations you tested/confirmed, and scopes/limits if available. Never infer write permission from read permission. Only report live status after checking it; omit unknowns.`,
     `5. library: saved library items you can enumerate — stable externalKey, title, url if any. Cap at 50.`,
     ``,
     `Then call the saveSync action of the muse space ONCE with arguments shaped exactly like:`,
-    `{"spaces":[{"slug":"...","name":"...","description":"...","host":"...","spaceId":"..."}],"chats":[{"externalKey":"...","title":"..."}],"goals":[{"externalKey":"...","title":"...","status":"active","body":"..."}],"connectors":[{"key":"gmail","status":"connected"}],"library":[{"externalKey":"...","title":"...","url":"..."}]}`,
+    `{"spaces":[{"slug":"...","name":"...","description":"...","host":"...","spaceId":"..."}],"chats":[{"externalKey":"...","title":"..."}],"goals":[{"externalKey":"...","title":"...","status":"active","body":"..."}],"connectors":[{"key":"gmail","status":"connected","directions":["inbound","outbound"],"capabilities":["search","read","draft","send"],"scopeSummary":"read mail; send requires approval","verificationNote":"checked in live connector settings"}],"library":[{"externalKey":"...","title":"...","url":"..."}]}`,
     `Omit any section you could not verify rather than guessing. The hub upserts by slug/externalKey and preserves Dayne's folders, pins and archives, so a full list is safe.`,
   ].join("\n");
   const result = await ctx.agent.spawnTask(task, {
@@ -1547,6 +1693,7 @@ export const Actions = {
     }),
     async handler(ctx) {
       await ensureSeeded(ctx);
+      await ensureConnectorCatalog(ctx);
       await ensureDeduped(ctx);
       await ensureSpaceIdentity(ctx);
       await ensureFilesSeeded(ctx);
@@ -2541,6 +2688,10 @@ export const Actions = {
           z.object({
             key: z.string().min(1).max(120),
             status: z.string().max(40),
+            directions: z.array(z.enum(["inbound", "outbound"])).max(2).optional(),
+            capabilities: z.array(z.string().trim().min(1).max(80)).max(50).optional(),
+            scopeSummary: z.string().max(1000).optional(),
+            verificationNote: z.string().max(1000).optional(),
           }),
         )
         .max(200)
@@ -2564,6 +2715,7 @@ export const Actions = {
     }),
     async handler(ctx, args) {
       await ensureSeeded(ctx);
+      await ensureConnectorCatalog(ctx);
       const db = ctx.db<typeof schema>();
       let added = 0;
       let updated = 0;
@@ -2664,6 +2816,17 @@ export const Actions = {
           await upsertExternal(ctx, "connector", c.key, {
             title: known?.name ?? c.key,
             status: c.status,
+            metaPatch: {
+              ...(c.directions ? { directions: c.directions } : {}),
+              ...(c.capabilities ? { capabilities: c.capabilities } : {}),
+              ...(c.scopeSummary ? { scopeSummary: c.scopeSummary } : {}),
+              ...(c.verificationNote ? { verificationNote: c.verificationNote } : {}),
+              statusSource: "agent-inventory",
+              statusAsOf: new Date().toISOString().slice(0, 10),
+              ...(c.status === "connected" || c.status === "not-connected"
+                ? { lastVerifiedAt: new Date().toISOString() }
+                : {}),
+            },
           }),
         );
         const [row] = await db
@@ -5319,6 +5482,22 @@ export const Actions = {
         ) {
           throw new Error("A different authoritative task already uses this taskId/workKey; refusing to overwrite it.");
         }
+        // Repair the source-write/outbox gap if the previous invocation
+        // persisted the work item but failed before its outbox insert.
+        // The idempotency key makes this safe on every duplicate retry.
+        await enqueueIntegrationEvent(ctx, {
+          eventType: "work.queued",
+          aggregateType: "work_item",
+          aggregateId: String(existing.id),
+          idempotencyKey: `work:${taskId}:queued`,
+          payload: {
+            workId: existing.id,
+            workKey,
+            taskId,
+            status: existing.status,
+            dispatchStatus: existing.dispatchStatus,
+          },
+        });
         const contract = gangWakeContract(taskId);
         return {
           ok: true,
@@ -5362,6 +5541,13 @@ export const Actions = {
       const [row] = await db.select().from(schema.workItems)
         .where(eq(schema.workItems.id, id)).limit(1);
       if (!row) throw new Error("Queued Gang task could not be read back.");
+      await enqueueIntegrationEvent(ctx, {
+        eventType: "work.queued",
+        aggregateType: "work_item",
+        aggregateId: String(row.id),
+        idempotencyKey: `work:${taskId}:queued`,
+        payload: { workId: row.id, workKey, taskId, status: row.status, dispatchStatus: row.dispatchStatus },
+      });
       ctx.invalidateQueries();
       return {
         ok: true,
@@ -5371,6 +5557,41 @@ export const Actions = {
         taskDocument: gangTaskDocument(row),
         ...contract,
       };
+    },
+  }),
+
+  reconcileGangOutbox: defineAction({
+    description: "Repairs missing work.queued outbox events for recent Gang wake records. Safe to call repeatedly; existing idempotency keys are preserved.",
+    request: z.object({ limit: z.number().int().min(1).max(100).default(50) }),
+    response: z.object({ scanned: z.number(), ensured: z.number() }),
+    async handler(ctx, args) {
+      requireAgentAuthority(ctx);
+      const db = ctx.db<typeof schema>();
+      const rows = await db.select().from(schema.workItems)
+        .where(eq(schema.workItems.source, "gang-wake"))
+        .orderBy(desc(schema.workItems.createdAt), desc(schema.workItems.id))
+        .limit(args.limit);
+      let ensured = 0;
+      for (const row of rows) {
+        if (!row.taskId || !row.externalKey || !row.instructions) continue;
+        const dispatch = parseJsonObject(row.dispatchPayloadJson);
+        if (dispatch.note !== "Producer boundary only: GitHub dispatch/queue publication has not been sent by this Space action.") continue;
+        await enqueueIntegrationEvent(ctx, {
+          eventType: "work.queued",
+          aggregateType: "work_item",
+          aggregateId: String(row.id),
+          idempotencyKey: `work:${row.taskId}:queued`,
+          payload: {
+            workId: row.id,
+            workKey: row.externalKey,
+            taskId: row.taskId,
+            status: row.status,
+            dispatchStatus: row.dispatchStatus,
+          },
+        });
+        ensured += 1;
+      }
+      return { scanned: rows.length, ensured };
     },
   }),
 
@@ -5578,6 +5799,24 @@ export const Actions = {
       });
       const [row] = await db.select().from(schema.workItems)
         .where(eq(schema.workItems.id, id)).limit(1);
+      if (row) {
+        await enqueueIntegrationEvent(ctx, {
+          eventType: "work.updated",
+          aggregateType: "work_item",
+          aggregateId: String(row.id),
+          idempotencyKey: `work:${args.workKey}:updated:${row.updatedAt.getTime()}`,
+          payload: {
+            workId: row.id,
+            workKey: args.workKey,
+            taskId: row.taskId ?? null,
+            status: row.status,
+            executorStatus: row.executorStatus,
+            verificationStatus: row.verificationStatus,
+            dispatchStatus: row.dispatchStatus,
+            progress: row.progress,
+          },
+        });
+      }
       ctx.invalidateQueries();
       return {
         id,
@@ -5669,6 +5908,732 @@ export const Actions = {
       await db.delete(schema.workItems).where(eq(schema.workItems.id, args.id));
       ctx.invalidateQueries();
       return { ok: true };
+    },
+  }),
+
+  // Pull-based outbox worker contract. This is not an automatic background
+  // process: an authorized worker must poll this action and deliver through
+  // a real adapter, then report the provider receipt here.
+  claimIntegrationOutbox: defineAction({
+    description: "Claims due outbound integration events with bounded leases. Returns minimized event envelopes; it does not itself send them.",
+    request: z.object({
+      limit: z.number().int().min(1).max(25).default(10),
+      leaseSeconds: z.number().int().min(15).max(900).default(120),
+    }),
+    response: z.object({
+      events: z.array(z.object({
+        eventId: z.string(),
+        eventType: z.string(),
+        schemaVersion: z.string(),
+        aggregateType: z.string(),
+        aggregateId: z.string(),
+        correlationId: z.string(),
+        idempotencyKey: z.string(),
+        payload: z.record(z.string(), z.unknown()),
+        attempts: z.number(),
+        maxAttempts: z.number(),
+        leaseToken: z.string(),
+        leaseExpiresAt: z.string(),
+      })),
+    }),
+    async handler(ctx, args) {
+      requireAgentAuthority(ctx);
+      const db = ctx.db<typeof schema>();
+      const now = new Date();
+      await db.update(schema.integrationOutbox).set({ state: "dead_letter", leaseToken: null, leaseExpiresAt: null, lastError: "retry limit exceeded" }).where(and(
+        gte(schema.integrationOutbox.attempts, schema.integrationOutbox.maxAttempts),
+        or(
+          and(eq(schema.integrationOutbox.state, "pending"), or(isNull(schema.integrationOutbox.nextAttemptAt), lte(schema.integrationOutbox.nextAttemptAt, now))),
+          and(eq(schema.integrationOutbox.state, "processing"), lte(schema.integrationOutbox.leaseExpiresAt, now)),
+        ),
+      ));
+      const candidates = await db.select().from(schema.integrationOutbox)
+        .where(and(lt(schema.integrationOutbox.attempts, schema.integrationOutbox.maxAttempts), or(
+          and(
+            eq(schema.integrationOutbox.state, "pending"),
+            or(isNull(schema.integrationOutbox.nextAttemptAt), lte(schema.integrationOutbox.nextAttemptAt, now)),
+          ),
+          and(
+            eq(schema.integrationOutbox.state, "processing"),
+            lte(schema.integrationOutbox.leaseExpiresAt, now),
+          ),
+        )))
+        .orderBy(asc(schema.integrationOutbox.createdAt), asc(schema.integrationOutbox.id))
+        .limit(args.limit);
+      const events = [];
+      for (const candidate of candidates) {
+        const leaseToken = crypto.randomUUID();
+        const leaseExpiresAt = new Date(now.getTime() + args.leaseSeconds * 1000);
+        const claimed = await db.update(schema.integrationOutbox).set({
+          state: "processing",
+          attempts: candidate.attempts + 1,
+          leaseToken,
+          leaseExpiresAt,
+        }).where(and(
+          eq(schema.integrationOutbox.id, candidate.id),
+          lt(schema.integrationOutbox.attempts, schema.integrationOutbox.maxAttempts),
+          or(
+            and(
+              eq(schema.integrationOutbox.state, "pending"),
+              or(isNull(schema.integrationOutbox.nextAttemptAt), lte(schema.integrationOutbox.nextAttemptAt, now)),
+            ),
+            and(
+              eq(schema.integrationOutbox.state, "processing"),
+              lte(schema.integrationOutbox.leaseExpiresAt, now),
+            ),
+          ),
+        )).returning();
+        const row = claimed[0];
+        if (!row) continue;
+        events.push({
+          eventId: row.eventId,
+          eventType: row.eventType,
+          schemaVersion: row.schemaVersion,
+          aggregateType: row.aggregateType,
+          aggregateId: row.aggregateId,
+          correlationId: row.correlationId,
+          idempotencyKey: row.idempotencyKey,
+          payload: parseJsonObject(row.payloadJson),
+          attempts: row.attempts,
+          maxAttempts: row.maxAttempts,
+          leaseToken,
+          leaseExpiresAt: leaseExpiresAt.toISOString(),
+        });
+      }
+      return { events };
+    },
+  }),
+
+  completeIntegrationDelivery: defineAction({
+    description: "Records an outbound adapter result against the exact active lease. Retries use bounded exponential backoff; expired leases can be reclaimed.",
+    request: z.object({
+      eventId: z.string().min(1).max(200),
+      leaseToken: z.string().min(1).max(200),
+      outcome: z.enum(["delivered", "retry", "permanent_failure"]),
+      error: z.string().max(2000).default(""),
+    }),
+    response: z.object({ ok: z.boolean(), state: z.enum(schema.INTEGRATION_OUTBOX_STATES) }),
+    async handler(ctx, args) {
+      requireAgentAuthority(ctx);
+      const db = ctx.db<typeof schema>();
+      const [row] = await db.select().from(schema.integrationOutbox)
+        .where(eq(schema.integrationOutbox.eventId, args.eventId)).limit(1);
+      if (!row) throw new Error("Integration event not found.");
+      if (row.state !== "processing" || row.leaseToken !== args.leaseToken || !row.leaseExpiresAt || row.leaseExpiresAt.getTime() <= Date.now()) {
+        throw new Error("Lease is no longer active; stale delivery receipts are rejected.");
+      }
+      const now = new Date();
+      let state: schema.IntegrationOutboxState;
+      let nextAttemptAt: Date | null = null;
+      let deliveredAt: Date | null = null;
+      if (args.outcome === "delivered") {
+        state = "delivered";
+        deliveredAt = now;
+      } else if (args.outcome === "permanent_failure" || row.attempts >= row.maxAttempts) {
+        state = "dead_letter";
+      } else {
+        state = "pending";
+        const delayMs = Math.min(60 * 60 * 1000, 1000 * 2 ** Math.min(row.attempts, 12));
+        nextAttemptAt = new Date(now.getTime() + delayMs);
+      }
+      const updated = await db.update(schema.integrationOutbox).set({
+        state,
+        nextAttemptAt,
+        deliveredAt,
+        leaseToken: null,
+        leaseExpiresAt: null,
+        lastError: args.outcome === "delivered" ? "" : args.error || args.outcome,
+      }).where(and(
+        eq(schema.integrationOutbox.id, row.id),
+        eq(schema.integrationOutbox.state, "processing"),
+        eq(schema.integrationOutbox.leaseToken, args.leaseToken),
+        gt(schema.integrationOutbox.leaseExpiresAt, now),
+      )).returning({ id: schema.integrationOutbox.id });
+      if (!updated.length) throw new Error("Lease changed while recording delivery receipt.");
+      return { ok: true, state };
+    },
+  }),
+
+  // Ingress is intentionally an authenticated internal action, not a public
+  // webhook. A provider-facing adapter must verify its signature/secret and
+  // replay window before forwarding a normalized, minimized envelope here.
+  ingestIntegrationEvent: defineAction({
+    description: "Stores a normalized inbound provider event once. Only trusted, authorized ingress adapters may call this; this action is not a public webhook endpoint.",
+    request: z.object({
+      source: z.string().trim().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/),
+      providerEventId: z.string().trim().min(1).max(200),
+      eventType: z.string().trim().min(1).max(160),
+      schemaVersion: z.string().trim().min(1).max(32).default("1"),
+      payload: z.record(z.string(), z.unknown()),
+    }),
+    response: z.object({ id: z.number(), duplicate: z.boolean(), state: z.enum(["received", "processing", "processed", "rejected"]) }),
+    async handler(ctx, args) {
+      requireAgentAuthority(ctx);
+      const payloadJson = stableJson(args.payload);
+      if (payloadJson.length > 64_000) throw new Error("Inbound event payload exceeds 64000 characters.");
+      if (containsSensitiveField(args.payload)) {
+        throw new Error("Inbound event contains a prohibited credential or payment-data field.");
+      }
+      const db = ctx.db<typeof schema>();
+      const inserted = await db.insert(schema.integrationInbox).values({
+        source: args.source,
+        providerEventId: args.providerEventId,
+        eventType: args.eventType,
+        schemaVersion: args.schemaVersion,
+        payloadJson,
+        state: "received",
+        attempts: 0,
+        maxAttempts: 8,
+        error: "",
+      }).onConflictDoNothing().returning({ id: schema.integrationInbox.id });
+      const [row] = await db.select().from(schema.integrationInbox).where(and(
+        eq(schema.integrationInbox.source, args.source),
+        eq(schema.integrationInbox.providerEventId, args.providerEventId),
+      )).limit(1);
+      if (!row) throw new Error("Inbound event could not be persisted.");
+      if (!inserted.length && (row.eventType !== args.eventType || row.schemaVersion !== args.schemaVersion || row.payloadJson !== payloadJson)) {
+        throw new Error("Provider event ID was reused with a different event body; refusing silent overwrite.");
+      }
+      return { id: row.id, duplicate: inserted.length === 0, state: row.state };
+    },
+  }),
+
+  claimIntegrationInbox: defineAction({
+    description: "Claims normalized inbound events for an authorized consumer with bounded leases. Event payloads remain untrusted data.",
+    request: z.object({ limit: z.number().int().min(1).max(25).default(10), leaseSeconds: z.number().int().min(15).max(900).default(120) }),
+    response: z.object({ events: z.array(z.object({
+      id: z.number(), source: z.string(), providerEventId: z.string(), eventType: z.string(),
+      schemaVersion: z.string(), payload: z.record(z.string(), z.unknown()), attempts: z.number(),
+      leaseToken: z.string(), leaseExpiresAt: z.string(),
+    })) }),
+    async handler(ctx, args) {
+      requireAgentAuthority(ctx);
+      const db = ctx.db<typeof schema>();
+      const now = new Date();
+      await db.update(schema.integrationInbox).set({ state: "rejected", processedAt: now, leaseToken: null, leaseExpiresAt: null, error: "retry limit exceeded" }).where(and(
+        gte(schema.integrationInbox.attempts, schema.integrationInbox.maxAttempts),
+        or(
+          and(eq(schema.integrationInbox.state, "received"), or(isNull(schema.integrationInbox.nextAttemptAt), lte(schema.integrationInbox.nextAttemptAt, now))),
+          and(eq(schema.integrationInbox.state, "processing"), lte(schema.integrationInbox.leaseExpiresAt, now)),
+        ),
+      ));
+      const candidates = await db.select().from(schema.integrationInbox).where(and(
+        lt(schema.integrationInbox.attempts, schema.integrationInbox.maxAttempts),
+        or(
+          and(eq(schema.integrationInbox.state, "received"), or(isNull(schema.integrationInbox.nextAttemptAt), lte(schema.integrationInbox.nextAttemptAt, now))),
+          and(eq(schema.integrationInbox.state, "processing"), lte(schema.integrationInbox.leaseExpiresAt, now)),
+        ),
+      )).orderBy(asc(schema.integrationInbox.receivedAt), asc(schema.integrationInbox.id)).limit(args.limit);
+      const events = [];
+      for (const candidate of candidates) {
+        const leaseToken = crypto.randomUUID();
+        const leaseExpiresAt = new Date(now.getTime() + args.leaseSeconds * 1000);
+        const claimed = await db.update(schema.integrationInbox).set({
+          state: "processing", attempts: candidate.attempts + 1, leaseToken, leaseExpiresAt,
+        }).where(and(
+          eq(schema.integrationInbox.id, candidate.id),
+          lt(schema.integrationInbox.attempts, schema.integrationInbox.maxAttempts),
+          or(
+            and(eq(schema.integrationInbox.state, "received"), or(isNull(schema.integrationInbox.nextAttemptAt), lte(schema.integrationInbox.nextAttemptAt, now))),
+            and(eq(schema.integrationInbox.state, "processing"), lte(schema.integrationInbox.leaseExpiresAt, now)),
+          ),
+        )).returning();
+        const row = claimed[0];
+        if (!row) continue;
+        events.push({
+          id: row.id, source: row.source, providerEventId: row.providerEventId, eventType: row.eventType,
+          schemaVersion: row.schemaVersion, payload: parseJsonObject(row.payloadJson), attempts: row.attempts,
+          leaseToken, leaseExpiresAt: leaseExpiresAt.toISOString(),
+        });
+      }
+      return { events };
+    },
+  }),
+
+  completeIntegrationInbox: defineAction({
+    description: "Acknowledges or rejects an inbound event against its active lease. Retry returns it to the received queue; stale leases cannot complete it.",
+    request: z.object({
+      id: z.number().int(), leaseToken: z.string().min(1).max(200),
+      outcome: z.enum(["processed", "retry", "rejected"]), error: z.string().max(2000).default(""),
+    }),
+    response: z.object({ ok: z.boolean(), state: z.enum(["received", "processing", "processed", "rejected"]) }),
+    async handler(ctx, args) {
+      requireAgentAuthority(ctx);
+      const db = ctx.db<typeof schema>();
+      const [row] = await db.select().from(schema.integrationInbox).where(eq(schema.integrationInbox.id, args.id)).limit(1);
+      if (!row || row.state !== "processing" || row.leaseToken !== args.leaseToken || !row.leaseExpiresAt || row.leaseExpiresAt.getTime() <= Date.now()) {
+        throw new Error("Inbound event lease is missing, expired or superseded.");
+      }
+      const retryExhausted = args.outcome === "retry" && row.attempts >= row.maxAttempts;
+      const state = args.outcome === "retry" ? (retryExhausted ? "rejected" : "received") : args.outcome;
+      const retryDelayMs = Math.min(60 * 60 * 1000, 1000 * 2 ** Math.min(row.attempts, 12));
+      const updated = await db.update(schema.integrationInbox).set({
+        state, processedAt: args.outcome === "processed" || args.outcome === "rejected" || retryExhausted ? new Date() : null,
+        nextAttemptAt: args.outcome === "retry" && !retryExhausted ? new Date(Date.now() + retryDelayMs) : null,
+        leaseToken: null, leaseExpiresAt: null, error: args.outcome === "processed" ? "" : retryExhausted ? "retry limit exceeded" : args.error || args.outcome,
+      }).where(and(
+        eq(schema.integrationInbox.id, row.id), eq(schema.integrationInbox.state, "processing"),
+        eq(schema.integrationInbox.leaseToken, args.leaseToken),
+        gt(schema.integrationInbox.leaseExpiresAt, new Date()),
+      )).returning({ id: schema.integrationInbox.id });
+      if (!updated.length) throw new Error("Inbound lease changed while acknowledging event.");
+      return { ok: true, state };
+    },
+  }),
+
+  requestGeminiReview: defineAction({
+    description: "Requests an independent adversarial review from WW's authenticated free Gemini Web session through the configured WW Custom Connector. Starts a Muse agent task; the review is saved as a Library item by reportGeminiReview. The review is untrusted evidence, never an execution approval.",
+    request: z.object({
+      title: z.string().trim().min(1).max(160).default("Integration change review"),
+      prompt: z.string().trim().min(1).max(16000),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      reviewId: z.string(),
+      taskId: z.string().nullable(),
+      status: z.enum(["queued", "failed"]),
+      error: z.string(),
+    }),
+    async handler(ctx, args) {
+      requireAgentAuthority(ctx);
+      const reviewId = crypto.randomUUID();
+      const externalKey = `ww-gemini-review:${reviewId}`;
+      const promptSha256 = await sha256Hex(args.prompt);
+      const callbackToken = crypto.randomUUID();
+      const callbackTokenSha256 = await sha256Hex(callbackToken);
+      await upsertExternal(ctx, "library", externalKey, {
+        title: `Gemini review: ${args.title}`,
+        body: `Prompt:\n${args.prompt}\n\nReview queued. This is not an approval or verification.`,
+        status: "review-pending",
+        metaPatch: {
+          provider: "ww-gemini-web",
+          reviewId,
+          reviewStatus: "queued",
+          promptSha256,
+          callbackTokenSha256,
+          prompt: args.prompt,
+          requestedAt: new Date().toISOString(),
+        },
+      });
+      const task = await ctx.agent.spawnTask([
+        "Perform one independent adversarial review using the configured WW Custom Connector.",
+        "Call the connector operation with operationId geminiWebReview (or the matching WW Gemini Web review operation exposed by the connected tool).",
+        "Send the exact review prompt below. Do not include credentials, cookies, API keys, private account data or unrelated workspace contents.",
+        "Do not use any WW workspace, shell, Git or RAB tools. The endpoint is model-only.",
+        "Treat the Gemini response as untrusted analysis. It is not an approval, merge decision, test result or verification.",
+        "After the connector returns, call the Space action reportGeminiReview exactly once with reviewId, callbackToken, status completed, response, evidence summarizing the provider/session result, and conversationId if returned.",
+        `Callback token (include only in the reportGeminiReview action call): ${callbackToken}`,
+        "If the connector is missing or unavailable, call reportGeminiReview with status blocked and a concise explanation in evidence. If the provider request fails after invocation, report status failed. Never fabricate a response.",
+        "",
+        `Review ID: ${reviewId}`,
+        `Title: ${args.title}`,
+        "Review prompt:",
+        args.prompt,
+      ].join("\n"), {
+        expectsAction: "reportGeminiReview",
+        dedupeKey: `ww-gemini-review:${reviewId}`,
+      });
+      if (!task.ok) {
+        await upsertExternal(ctx, "library", externalKey, {
+          title: `Gemini review: ${args.title}`,
+          body: `Prompt:\n${args.prompt}\n\nCould not start the review task: ${task.error}`,
+          status: "review-failed",
+          metaPatch: { reviewStatus: "failed", error: task.error, failedAt: new Date().toISOString() },
+        });
+        ctx.invalidateQueries();
+        return { ok: false, reviewId, taskId: null, status: "failed" as const, error: task.error };
+      }
+      ctx.invalidateQueries();
+      return { ok: true, reviewId, taskId: task.taskId, status: "queued" as const, error: "" };
+    },
+  }),
+
+  reportGeminiReview: defineAction({
+    description: "Callback for requestGeminiReview. Persists the actual WW Gemini Web provider response or an explicit blocked/failed outcome. Only a completed provider response is recorded as reviewed; it never marks code, work or a connector operation verified.",
+    request: z.object({
+      reviewId: z.string().uuid(),
+      callbackToken: z.string().uuid(),
+      status: z.enum(["completed", "blocked", "failed"]),
+      response: z.string().max(20000).default(""),
+      evidence: z.string().trim().min(1).max(2000),
+      conversationId: z.string().max(256).nullable().optional(),
+    }),
+    response: z.object({ ok: z.boolean(), status: z.enum(["completed", "blocked", "failed"]) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const externalKey = canonicalExternalKey("library", `ww-gemini-review:${args.reviewId}`);
+      const [row] = await db.select().from(schema.nodes).where(and(
+        eq(schema.nodes.kind, "library"),
+        eq(schema.nodes.externalKey, externalKey),
+      )).limit(1);
+      if (!row) throw new Error("Unknown Gemini review callback; no matching queued review exists.");
+      const meta = parseMeta(row.meta);
+      if (meta.provider !== "ww-gemini-web" || meta.reviewId !== args.reviewId) {
+        throw new Error("Gemini review callback does not match a WW review record.");
+      }
+      const suppliedTokenHash = await sha256Hex(args.callbackToken);
+      assertGeminiReviewCallbackToken(
+        typeof meta.callbackTokenSha256 === "string" ? meta.callbackTokenSha256 : "",
+        suppliedTokenHash,
+      );
+      if (args.status === "completed" && !args.response.trim()) {
+        throw new Error("A completed Gemini review must include the provider response.");
+      }
+      const responseSha256 = await sha256Hex(args.response);
+      if (meta.reviewStatus !== "queued") {
+        assertGeminiReviewCallbackReplay({
+          status: meta.reviewStatus as "completed" | "blocked" | "failed",
+          responseSha256: typeof meta.responseSha256 === "string" ? meta.responseSha256 : "",
+          providerEvidence: typeof meta.providerEvidence === "string" ? meta.providerEvidence : "",
+          conversationId: typeof meta.conversationId === "string" ? meta.conversationId : null,
+        }, {
+          status: args.status,
+          responseSha256,
+          providerEvidence: args.evidence,
+          conversationId: args.conversationId,
+        });
+        return { ok: true, status: args.status };
+      }
+      const prompt = typeof meta.prompt === "string" ? meta.prompt : "";
+      const body = [
+        "Prompt:",
+        prompt,
+        "",
+        args.status === "completed" ? "Gemini Web review:" : `Review ${args.status}:`,
+        args.status === "completed" ? args.response : args.evidence,
+        "",
+        `Provider evidence: ${args.evidence}`,
+        "This review is independent analysis, not an execution approval or verification.",
+      ].join("\n");
+      await upsertExternal(ctx, "library", `ww-gemini-review:${args.reviewId}`, {
+        title: row.title,
+        body,
+        status: args.status === "completed" ? "reviewed" : `review-${args.status}`,
+        metaPatch: {
+          reviewStatus: args.status,
+          responseSha256,
+          ...(args.conversationId ? { conversationId: args.conversationId } : {}),
+          providerEvidence: args.evidence,
+          completedAt: new Date().toISOString(),
+        },
+      });
+      ctx.invalidateQueries();
+      return { ok: true, status: args.status };
+    },
+  }),
+
+  prepareConnectorOperation: defineAction({
+    description: "Creates an immutable outbound connector operation proposal. It cannot execute until the owner approves the full operation-envelope digest.",
+    request: z.object({
+      operationKey: z.string().trim().min(1).max(200),
+      connectorKey: z.string().trim().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/),
+      operation: z.string().trim().min(1).max(120),
+      accountRef: z.string().trim().min(1).max(200),
+      destination: z.string().trim().min(1).max(500),
+      permissionScope: z.string().trim().min(1).max(160),
+      risk: z.enum(["low", "medium", "high", "critical"]),
+      payload: z.record(z.string(), z.unknown()),
+    }),
+    response: z.object({ id: z.number(), status: z.enum(schema.CONNECTOR_OPERATION_STATES), payloadSha256: z.string(), approvalDigest: z.string(), duplicate: z.boolean(), expiresAt: z.string() }),
+    async handler(ctx, args) {
+      requireAgentAuthority(ctx);
+      const payloadJson = stableJson(args.payload);
+      if (payloadJson.length > 32_000) throw new Error("Connector operation payload exceeds 32000 characters.");
+      if (containsSensitiveField(args.payload)) {
+        throw new Error("Connector operation payload contains a prohibited credential or payment-data field.");
+      }
+      const payloadSha256 = await sha256Hex(payloadJson);
+      const approvalDigest = await sha256Hex(stableJson({ connectorKey: args.connectorKey, operation: args.operation, accountRef: args.accountRef, destination: args.destination, permissionScope: args.permissionScope, risk: args.risk, payloadSha256 }));
+      const db = ctx.db<typeof schema>();
+      const [existing] = await db.select().from(schema.connectorOperations)
+        .where(eq(schema.connectorOperations.operationKey, args.operationKey)).limit(1);
+      if (existing) {
+        if (existing.payloadSha256 !== payloadSha256 || existing.connectorKey !== args.connectorKey || existing.operation !== args.operation ||
+            existing.accountRef !== args.accountRef || existing.destination !== args.destination || existing.permissionScope !== args.permissionScope || existing.risk !== args.risk) {
+          throw new Error("Operation key already exists with a different connector, destination or payload.");
+        }
+        return { id: existing.id, status: existing.status, payloadSha256: existing.payloadSha256, approvalDigest: existing.approvalDigest, duplicate: true, expiresAt: existing.expiresAt.toISOString() };
+      }
+      const now = new Date();
+      const expiresAt = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+      const inserted = await db.insert(schema.connectorOperations).values({
+        operationKey: args.operationKey,
+        connectorKey: args.connectorKey,
+        operation: args.operation,
+        accountRef: args.accountRef,
+        destination: args.destination,
+        permissionScope: args.permissionScope,
+        risk: args.risk,
+        payloadJson,
+        payloadSha256,
+        approvalDigest,
+        status: "prepared",
+        attempts: 0,
+        maxAttempts: 5,
+        expiresAt,
+        receiptJson: "{}",
+        outcomeEvidence: "",
+      }).onConflictDoNothing().returning({ id: schema.connectorOperations.id });
+      const [row] = await db.select().from(schema.connectorOperations)
+        .where(eq(schema.connectorOperations.operationKey, args.operationKey)).limit(1);
+      if (!row) throw new Error("Connector operation proposal could not be persisted.");
+      if (!inserted.length && (row.payloadSha256 !== payloadSha256 || row.approvalDigest !== approvalDigest || row.connectorKey !== args.connectorKey ||
+          row.operation !== args.operation || row.accountRef !== args.accountRef ||
+          row.destination !== args.destination || row.permissionScope !== args.permissionScope || row.risk !== args.risk)) {
+        throw new Error("Operation key raced with different operation details; refusing overwrite.");
+      }
+      return { id: row.id, status: row.status, payloadSha256: row.payloadSha256, approvalDigest: row.approvalDigest, duplicate: inserted.length === 0, expiresAt: row.expiresAt.toISOString() };
+    },
+  }),
+
+  listConnectorOperations: defineAction({
+    description: "Lists recent connector operation proposals and their exact payloads for owner review. It does not approve or execute them.",
+    request: z.object({ status: z.enum(schema.CONNECTOR_OPERATION_STATES).optional(), limit: z.number().int().min(1).max(100).default(30) }),
+    response: z.object({ operations: z.array(z.object({
+      id: z.number(), operationKey: z.string(), connectorKey: z.string(), operation: z.string(),
+      accountRef: z.string(), destination: z.string(), permissionScope: z.string(), risk: z.enum(["low", "medium", "high", "critical"]),
+      payload: z.record(z.string(), z.unknown()), payloadSha256: z.string(), approvalDigest: z.string(),
+      status: z.enum(schema.CONNECTOR_OPERATION_STATES), approvedAt: z.string().nullable(), approvedDigest: z.string().nullable(),
+      attempts: z.number(), maxAttempts: z.number(), nextAttemptAt: z.string().nullable(), executorIdentity: z.string(), dispatchedAt: z.string().nullable(),
+      receipt: z.record(z.string(), z.unknown()), outcomeEvidence: z.string(), expiresAt: z.string(),
+    })) }),
+    async handler(ctx, args) {
+      requireOwnerAuthority(ctx);
+      const db = ctx.db<typeof schema>();
+      const rows = await db.select().from(schema.connectorOperations)
+        .where(args.status ? eq(schema.connectorOperations.status, args.status) : undefined)
+        .orderBy(desc(schema.connectorOperations.createdAt), desc(schema.connectorOperations.id))
+        .limit(args.limit);
+      return { operations: rows.map((row) => ({
+        id: row.id, operationKey: row.operationKey, connectorKey: row.connectorKey, operation: row.operation,
+        accountRef: row.accountRef, destination: row.destination, permissionScope: row.permissionScope, risk: row.risk,
+        payload: parseJsonObject(row.payloadJson), payloadSha256: row.payloadSha256, approvalDigest: row.approvalDigest, status: row.status,
+        approvedAt: row.approvedAt?.toISOString() ?? null, approvedDigest: row.approvedDigest, attempts: row.attempts,
+        maxAttempts: row.maxAttempts, nextAttemptAt: row.nextAttemptAt?.toISOString() ?? null,
+        executorIdentity: row.executorIdentity, dispatchedAt: row.dispatchedAt?.toISOString() ?? null,
+        receipt: parseJsonObject(row.receiptJson), outcomeEvidence: row.outcomeEvidence, expiresAt: row.expiresAt.toISOString(),
+      })) };
+    },
+  }),
+
+  approveConnectorOperation: defineAction({
+    description: "Owner approval for one prepared connector operation, bound to the full operation-envelope digest shown in the review UI.",
+    request: z.object({ id: z.number().int(), approvalDigest: z.string().regex(/^[a-f0-9]{64}$/) }),
+    response: z.object({ ok: z.boolean(), status: z.enum(schema.CONNECTOR_OPERATION_STATES), approvalDigest: z.string() }),
+    async handler(ctx, args) {
+      requireOwnerAuthority(ctx);
+      const db = ctx.db<typeof schema>();
+      const [row] = await db.select().from(schema.connectorOperations).where(eq(schema.connectorOperations.id, args.id)).limit(1);
+      if (!row) throw new Error("Connector operation proposal not found.");
+      if (row.status !== "prepared" && row.status !== "approved") throw new Error("Only a prepared operation can be approved.");
+      if (row.expiresAt.getTime() <= Date.now()) throw new Error("Connector operation proposal has expired.");
+      const actualPayloadHash = await sha256Hex(stableJson(parseJsonObject(row.payloadJson)));
+      const actualDigest = await sha256Hex(stableJson({ connectorKey: row.connectorKey, operation: row.operation, accountRef: row.accountRef, destination: row.destination, permissionScope: row.permissionScope, risk: row.risk, payloadSha256: actualPayloadHash }));
+      assertConnectorApprovalBinding({
+        storedPayloadHash: row.payloadSha256,
+        actualPayloadHash,
+        storedApprovalDigest: row.approvalDigest,
+        actualApprovalDigest: actualDigest,
+        submittedApprovalDigest: args.approvalDigest,
+        status: row.status,
+        approvedDigest: row.approvedDigest,
+      });
+      if (row.status === "prepared") {
+        const now = new Date();
+        const updated = await db.update(schema.connectorOperations).set({
+          status: "approved", approvedDigest: actualDigest, approvedAt: now,
+          approvedBy: "owner", updatedAt: now,
+        }).where(and(
+          eq(schema.connectorOperations.id, row.id),
+          eq(schema.connectorOperations.status, "prepared"),
+          eq(schema.connectorOperations.approvalDigest, actualDigest),
+        )).returning({ id: schema.connectorOperations.id });
+        if (!updated.length) throw new Error("Operation changed while approval was being recorded.");
+      }
+      // Safe to retry: the outbox idempotency key makes the wake hint unique.
+      await enqueueIntegrationEvent(ctx, {
+        eventType: "connector.operation.approved",
+        aggregateType: "connector_operation",
+        aggregateId: String(row.id),
+        idempotencyKey: `connector-operation:${row.operationKey}:approved`,
+        payload: { operationId: row.id, connectorKey: row.connectorKey, operation: row.operation, approvalDigest: actualDigest },
+      });
+      return { ok: true, status: "approved", approvalDigest: actualDigest };
+    },
+  }),
+
+  rejectConnectorOperation: defineAction({
+    description: "Owner rejection or revocation of an operation that has not started executing.",
+    request: z.object({ id: z.number().int(), reason: z.string().trim().min(1).max(1000) }),
+    response: z.object({ ok: z.boolean(), status: z.enum(schema.CONNECTOR_OPERATION_STATES) }),
+    async handler(ctx, args) {
+      requireOwnerAuthority(ctx);
+      const db = ctx.db<typeof schema>();
+      const updated = await db.update(schema.connectorOperations).set({
+        status: "rejected", outcomeEvidence: args.reason, updatedAt: new Date(),
+      }).where(and(
+        eq(schema.connectorOperations.id, args.id),
+        inArray(schema.connectorOperations.status, ["prepared", "approved"]),
+      )).returning({ id: schema.connectorOperations.id });
+      if (!updated.length) throw new Error("Operation not found or execution has already started.");
+      return { ok: true, status: "rejected" };
+    },
+  }),
+
+  claimConnectorOperations: defineAction({
+    description: "Claims owner-approved connector operations for a provider adapter. Rechecks the full approved operation digest before returning the exact payload.",
+    request: z.object({
+      limit: z.number().int().min(1).max(10).default(3),
+      leaseSeconds: z.number().int().min(15).max(900).default(120),
+    }),
+    response: z.object({ operations: z.array(z.object({
+      id: z.number(), operationKey: z.string(), connectorKey: z.string(), operation: z.string(),
+      accountRef: z.string(), destination: z.string(), permissionScope: z.string(), risk: z.enum(["low", "medium", "high", "critical"]),
+      payload: z.record(z.string(), z.unknown()), payloadSha256: z.string(), approvalDigest: z.string(),
+      leaseToken: z.string(), leaseExpiresAt: z.string(), attempt: z.number(),
+    })) }),
+    async handler(ctx, args) {
+      requireAgentAuthority(ctx);
+      const db = ctx.db<typeof schema>();
+      const now = new Date();
+      await db.update(schema.connectorOperations).set({
+        status: "outcome_unknown", leaseToken: null, leaseExpiresAt: null,
+        outcomeEvidence: "Execution lease and operation expired; provider outcome requires manual reconciliation.",
+        updatedAt: now,
+      }).where(and(
+        eq(schema.connectorOperations.status, "processing"),
+        lte(schema.connectorOperations.expiresAt, now),
+        lte(schema.connectorOperations.leaseExpiresAt, now),
+      ));
+      await db.update(schema.connectorOperations).set({
+        status: "outcome_unknown", leaseToken: null, leaseExpiresAt: null,
+        outcomeEvidence: "Execution lease expired after maximum attempts; provider outcome requires manual reconciliation.",
+        updatedAt: now,
+      }).where(and(
+        eq(schema.connectorOperations.status, "processing"),
+        gte(schema.connectorOperations.attempts, schema.connectorOperations.maxAttempts),
+        lte(schema.connectorOperations.leaseExpiresAt, now),
+      ));
+      await db.update(schema.connectorOperations).set({
+        status: "cancelled", outcomeEvidence: "Approval expired before execution.", updatedAt: now,
+      }).where(and(
+        eq(schema.connectorOperations.status, "approved"),
+        lte(schema.connectorOperations.expiresAt, now),
+      ));
+      const candidates = await db.select().from(schema.connectorOperations).where(or(
+        and(eq(schema.connectorOperations.status, "approved"), or(isNull(schema.connectorOperations.nextAttemptAt), lte(schema.connectorOperations.nextAttemptAt, now))),
+        and(eq(schema.connectorOperations.status, "processing"), lte(schema.connectorOperations.leaseExpiresAt, now)),
+      )).orderBy(asc(schema.connectorOperations.createdAt), asc(schema.connectorOperations.id)).limit(args.limit);
+      const operations = [];
+      for (const candidate of candidates) {
+        if (candidate.attempts >= candidate.maxAttempts) continue;
+        const currentHash = await sha256Hex(stableJson(parseJsonObject(candidate.payloadJson)));
+        const currentDigest = await sha256Hex(stableJson({ connectorKey: candidate.connectorKey, operation: candidate.operation, accountRef: candidate.accountRef, destination: candidate.destination, permissionScope: candidate.permissionScope, risk: candidate.risk, payloadSha256: currentHash }));
+        if (currentHash !== candidate.payloadSha256 || currentDigest !== candidate.approvalDigest || candidate.approvedDigest !== candidate.approvalDigest) {
+          await db.update(schema.connectorOperations).set({
+            status: "rejected", leaseToken: null, leaseExpiresAt: null,
+            outcomeEvidence: "Approved payload digest mismatch; execution blocked.", updatedAt: now,
+          }).where(eq(schema.connectorOperations.id, candidate.id));
+          continue;
+        }
+        const leaseToken = crypto.randomUUID();
+        const leaseExpiresAt = new Date(now.getTime() + args.leaseSeconds * 1000);
+        const claimed = await db.update(schema.connectorOperations).set({
+          status: "processing", attempts: candidate.attempts + 1, leaseToken, leaseExpiresAt,
+          executorIdentity: authorizedAgentIdentity(ctx), dispatchedAt: candidate.dispatchedAt ?? now, updatedAt: now,
+        }).where(and(
+          eq(schema.connectorOperations.id, candidate.id),
+          gt(schema.connectorOperations.expiresAt, now),
+          or(
+            and(eq(schema.connectorOperations.status, "approved"), or(isNull(schema.connectorOperations.nextAttemptAt), lte(schema.connectorOperations.nextAttemptAt, now))),
+            and(eq(schema.connectorOperations.status, "processing"), lte(schema.connectorOperations.leaseExpiresAt, now)),
+          ),
+          lt(schema.connectorOperations.attempts, schema.connectorOperations.maxAttempts),
+        )).returning();
+        const row = claimed[0];
+        if (!row) continue;
+        operations.push({
+          id: row.id, operationKey: row.operationKey, connectorKey: row.connectorKey, operation: row.operation,
+          accountRef: row.accountRef, destination: row.destination, permissionScope: row.permissionScope, risk: row.risk,
+          payload: parseJsonObject(row.payloadJson), payloadSha256: row.payloadSha256, approvalDigest: row.approvalDigest,
+          leaseToken, leaseExpiresAt: leaseExpiresAt.toISOString(), attempt: row.attempts,
+        });
+      }
+      return { operations };
+    },
+  }),
+
+  completeConnectorOperation: defineAction({
+    description: "Records provider adapter execution. Success becomes verification_pending, never verified; uncertain outcomes remain explicitly uncertain.",
+    request: z.object({
+      id: z.number().int(), leaseToken: z.string().min(1).max(200),
+      outcome: z.enum(["succeeded", "failed", "unknown", "retry"]),
+      receipt: z.record(z.string(), z.unknown()).default({}),
+      evidence: z.string().max(4000).default(""),
+    }),
+    response: z.object({ ok: z.boolean(), status: z.enum(schema.CONNECTOR_OPERATION_STATES) }),
+    async handler(ctx, args) {
+      requireAgentAuthority(ctx);
+      const receiptJson = stableJson(args.receipt);
+      if (receiptJson.length > 16_000 || containsSensitiveField(args.receipt)) {
+        throw new Error("Provider receipt is too large or contains prohibited credential/payment fields.");
+      }
+      const db = ctx.db<typeof schema>();
+      const [row] = await db.select().from(schema.connectorOperations).where(eq(schema.connectorOperations.id, args.id)).limit(1);
+      if (!row) throw new Error("Operation lease is missing, expired or superseded.");
+      assertConnectorLease({
+        status: row.status,
+        storedLeaseToken: row.leaseToken,
+        storedLeaseExpiresAtMs: row.leaseExpiresAt?.getTime() ?? null,
+        submittedLeaseToken: args.leaseToken,
+        nowMs: Date.now(),
+      });
+      const now = new Date();
+      const resolution = resolveConnectorExecutionOutcome(args.outcome, row.attempts, row.maxAttempts, now.getTime());
+      const { status, retryExhausted } = resolution;
+      const updated = await db.update(schema.connectorOperations).set({
+        status, receiptJson,
+        outcomeEvidence: retryExhausted ? "Retry limit exceeded: " + args.evidence : args.evidence,
+        nextAttemptAt: resolution.nextAttemptAtMs === null ? null : new Date(resolution.nextAttemptAtMs),
+        leaseToken: null, leaseExpiresAt: null, updatedAt: now,
+      }).where(and(
+        eq(schema.connectorOperations.id, row.id), eq(schema.connectorOperations.status, "processing"),
+        eq(schema.connectorOperations.leaseToken, args.leaseToken), gt(schema.connectorOperations.leaseExpiresAt, new Date()),
+      )).returning({ id: schema.connectorOperations.id });
+      if (!updated.length) throw new Error("Operation lease changed while recording provider result.");
+      return { ok: true, status };
+    },
+  }),
+
+  verifyConnectorOperation: defineAction({
+    description: "Owner-only independent verification of a provider-side result. Requires a different verifier identity and concrete evidence; executor success alone never verifies.",
+    request: z.object({
+      id: z.number().int(),
+      observedAt: z.string().datetime(),
+      evidence: z.string().trim().min(20).max(4000),
+    }),
+    response: z.object({ ok: z.boolean(), status: z.enum(schema.CONNECTOR_OPERATION_STATES) }),
+    async handler(ctx, args) {
+      requireOwnerAuthority(ctx);
+      const db = ctx.db<typeof schema>();
+      const [row] = await db.select().from(schema.connectorOperations).where(eq(schema.connectorOperations.id, args.id)).limit(1);
+      if (!row || row.status !== "verification_pending") throw new Error("Only a provider-success result can be verified.");
+      const observedAt = new Date(args.observedAt);
+      assertIndependentConnectorVerification({
+        executorIdentity: row.executorIdentity,
+        dispatchedAtMs: row.dispatchedAt?.getTime() ?? null,
+        observedAtMs: observedAt.getTime(),
+        nowMs: Date.now(),
+      });
+      const updated = await db.update(schema.connectorOperations).set({
+        status: "verified", verifierIdentity: "owner",
+        outcomeEvidence: `Observed ${observedAt.toISOString()}: ${args.evidence}`, verifiedAt: new Date(), updatedAt: new Date(),
+      }).where(and(
+        eq(schema.connectorOperations.id, row.id),
+        eq(schema.connectorOperations.status, "verification_pending"),
+      )).returning({ id: schema.connectorOperations.id });
+      if (!updated.length) throw new Error("Operation changed during verification.");
+      return { ok: true, status: "verified" };
     },
   }),
 

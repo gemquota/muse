@@ -1,13 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import { assertOutboxIdempotencyMatch } from "../server/src/integration";
 
 const migration = await Bun.file(
   "drizzle/0011_central_integration_outbox.sql",
 ).text();
+const inboxMigration = await Bun.file("drizzle/0012_integration_inbox.sql").text();
 
 function migratedDb() {
   const db = new Database(":memory:");
   db.exec(migration.replaceAll("--> statement-breakpoint", ""));
+  db.exec(inboxMigration.replaceAll("--> statement-breakpoint", ""));
   return db;
 }
 
@@ -73,25 +76,80 @@ describe("Central integration persistence migration", () => {
     db.close();
   });
 
-  test("rolls back the outbox row when its surrounding transaction fails", () => {
+
+  test("creates a deduplicated inbound inbox with processing leases", () => {
     const db = migratedDb();
+    const columns = db.query("PRAGMA table_info(integration_inbox)").all() as Array<{ name: string }>;
+    const names = new Set(columns.map((column) => column.name));
+    expect(names.has("source")).toBe(true);
+    expect(names.has("provider_event_id")).toBe(true);
+    expect(names.has("lease_token")).toBe(true);
+    expect(names.has("lease_expires_at")).toBe(true);
+    expect(names.has("attempts")).toBe(true);
+    expect(names.has("max_attempts")).toBe(true);
+    expect(names.has("next_attempt_at")).toBe(true);
+    const indexes = db.query("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'integration_inbox_%'").all() as Array<{ name: string }>;
+    const indexNames = new Set(indexes.map((row) => row.name));
+    expect(indexNames.has("integration_inbox_source_event_idx")).toBe(true);
+    expect(indexNames.has("integration_inbox_state_received_idx")).toBe(true);
+    const insert = db.query("INSERT INTO integration_inbox (source, provider_event_id, event_type, payload_json, received_at) VALUES (?, ?, ?, ?, ?)");
+    insert.run("github", "evt-1", "issue.opened", "{}", Date.now());
+    expect(() => insert.run("github", "evt-1", "issue.opened", "{}", Date.now())).toThrow();
+    db.close();
+  });
+
+  test("rolls back both source and outbox writes in a SQLite transaction", () => {
+    const db = migratedDb();
+    db.exec("CREATE TABLE source_work (id TEXT PRIMARY KEY, status TEXT NOT NULL)");
     const writeThenFail = db.transaction(() => {
+      db.query("INSERT INTO source_work (id, status) VALUES (?, ?)").run("task-rollback", "queued");
       db.query(
         `INSERT INTO integration_outbox
           (event_id, event_type, aggregate_type, aggregate_id, idempotency_key, payload_json, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         "evt-rollback", "muse.work.created", "work_item",
-        "wake:task-rollback", "muse:wake:task-rollback:created", "{}", Date.now(),
+        "task-rollback", "muse:task-rollback:created", "{}", Date.now(),
       );
-      throw new Error("simulate source write failure");
+      throw new Error("simulate failure after both writes");
     });
 
-    expect(() => writeThenFail()).toThrow("simulate source write failure");
-    const row = db
-      .query("SELECT event_id FROM integration_outbox WHERE event_id = ?")
-      .get("evt-rollback");
-    expect(row ?? null).toBeNull();
+    expect(() => writeThenFail()).toThrow("simulate failure after both writes");
+    const source = db.query("SELECT id FROM source_work WHERE id = ?").get("task-rollback");
+    const event = db.query("SELECT event_id FROM integration_outbox WHERE event_id = ?").get("evt-rollback");
+    expect(source ?? null).toBeNull();
+    expect(event ?? null).toBeNull();
     db.close();
+  });
+});
+
+
+describe("outbox idempotency invariant", () => {
+  const event = {
+    eventType: "work.queued",
+    schemaVersion: "1",
+    aggregateType: "work_item",
+    aggregateId: "42",
+    correlationId: "trace-1",
+    payloadJson: '{"status":"queued","workId":42}',
+  };
+
+  test("accepts an exact replay of the same event", () => {
+    expect(() => assertOutboxIdempotencyMatch({ ...event }, { ...event })).not.toThrow();
+  });
+
+  test("rejects reuse of an idempotency key for a different payload or envelope", () => {
+    expect(() => assertOutboxIdempotencyMatch(
+      { ...event },
+      { ...event, payloadJson: '{"status":"done","workId":42}' },
+    )).toThrow(/different event contents/);
+    expect(() => assertOutboxIdempotencyMatch(
+      { ...event },
+      { ...event, correlationId: "different" },
+    )).toThrow(/different event contents/);
+    expect(() => assertOutboxIdempotencyMatch(
+      { ...event },
+      { ...event, aggregateId: "43" },
+    )).toThrow(/different event contents/);
   });
 });
