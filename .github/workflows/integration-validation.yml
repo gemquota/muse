@@ -18,6 +18,9 @@ on:
   pull_request:
     paths:
       - "server/src/actions.ts"
+      - "server/src/connector-operations.ts"
+      - "server/src/gemini-review.ts"
+      - "scripts/verify-space-sdk.sh"
       - "server/src/catalog.ts"
       - "server/src/schema.ts"
       - "drizzle/**"
