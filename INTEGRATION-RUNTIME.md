@@ -5,6 +5,52 @@ this branch. It deliberately separates persistence, worker orchestration and
 provider transport. A database row is not a webhook, and a lease is not a
 delivery receipt.
 
+## WW Gemini Web review through the Space SDK
+
+The Space-facing entry point is the native `requestGeminiReview` action. It
+uses the supported `ctx.agent.spawnTask` API rather than attempting arbitrary
+network egress from an action handler. The spawned Muse agent calls the
+configured WW Custom Connector operation (`geminiWebReview`) and returns the
+provider result through the `reportGeminiReview` callback. The callback stores
+the review as a Library item with provider/session evidence and an explicit
+completed, blocked or failed state.
+
+Setup requirements:
+
+1. Merge/deploy the WW provider endpoint change from
+   [WW PR #55](https://github.com/gemquota/ww/pull/55), then configure WW's
+   authenticated API on the device.
+2. Give Muse a private HTTPS route to the device-hosted WW API through a
+   private tunnel/VPN. WW binds to loopback by default; a remote Space cannot
+   call `127.0.0.1` on the user's phone. Do not publish the API directly.
+3. Add a Muse Custom Connector from
+   `integrations/ww-gemini-review.openapi.yaml`. Replace the placeholder
+   server URL with the private HTTPS host and enter the WW API key in the
+   connector's secret/auth configuration. Never commit the key or place it in
+   Space rows, prompts, callback payloads or Library metadata.
+4. Verify that the owning Muse agent can see the `geminiWebReview` operation,
+   then invoke `requestGeminiReview`.
+
+The Space action itself does not contain a network client or secret reader:
+the public SDK contract exposes `ctx.agent`, `ctx.inference`, managed
+`ctx.tool` verticals, `ctx.blobs` and declared `ctx.executePrivileged`
+contracts. Arbitrary `fetch` and a generic secret store are not part of the
+portable `Ctx` surface. The agent-mediated connector path therefore uses
+documented SDK capabilities without pretending the Space action has direct
+network access.
+
+A successful action response means only that the review task was accepted.
+The Library item is updated only when the callback receives the actual
+provider response. Gemini's text is untrusted analysis: it cannot approve a
+connector operation, mark work verified, authorize a merge or attest that
+tests passed. A missing connector or unreachable WW endpoint is recorded as
+blocked/failed rather than simulated success.
+
+This is a two-way integration path at the application level (Space action →
+Muse agent → WW/Gemini → Space callback), but it is not yet live until the
+connector and private network route are configured and a real review round is
+observed.
+
 ## Event flow
 
 ```text
