@@ -7,10 +7,10 @@
 | Pass | Phase | Scope | Status | Commit/evidence |
 |---:|---|---|---|---|
 | 1 | 1 | Muse App capability audit | **Blocked — partial audit** | [Outcome](outcomes/pass-01.md); source-only Space audit |
-| 2 | 1 | MWA repository and architecture audit | **Blocked — available repositories audited; primary MWA/native/live bridge unavailable** | [Outcome](outcomes/pass-02.md); audited Muse Space, WW, Central source |
-| 3 | 1 | Feature parity specification | Planned | — |
-| 4 | 1 | Shared architecture foundation | Planned | — |
-| 5 | 2 | Application shell and navigation | Planned | — |
+| 2 | 1 | MWA repository and architecture audit | **Blocked — source audit complete; native Muse and live bridge evidence unavailable** | [Outcome](outcomes/pass-02.md); MWA repo identity confirmed and shell initialized in Pass 5 |
+| 3 | 1 | Feature parity specification | **Pass — Space-source mapping complete; native parity unverified** | [Outcome](outcomes/pass-03.md); matrix + port contract |
+| 4 | 1 | Shared architecture foundation | **Pass — target architecture documented; runtime unverified** | [Outcome](outcomes/pass-04.md); ownership/security/transport contracts |
+| 5 | 2 | Application shell and navigation | **Blocked — shell committed; build/browser acceptance not run** | [Outcome](outcomes/pass-05.md); MWA commits listed in outcome |
 | 6 | 2 | Authentication and user management | Planned | — |
 | 7 | 2 | Workspace and Space management | Planned | — |
 | 8 | 2 | Settings and preferences | Planned | — |
@@ -82,3 +82,16 @@ Timeouts are not automatic failures. An unsupported agent success claim is not e
 Audited Muse Space, WW and Central at the heads recorded in [Pass 2 outcome](outcomes/pass-02.md). Identified reusable source and explicit implementation boundaries. The primary MWA repository was not found in the connected `gemquota` search; native Muse source/runtime and live reciprocal bridge evidence remain unavailable. No tests were run in the phone, Muse host or Central deployment environments during this source audit.
 
 **Decision:** Pass 2 remains Blocked. Resume when the primary MWA and native Muse sources are identified and runtime bridge acceptance can be performed. See [Pass 2 outcome](outcomes/pass-02.md).
+
+
+## Pass 3 execution record
+
+Mapped all observed Muse Space capabilities to browser-native, shared-contract, host-delegated, MWA-extension or limitation classes. Updated the feature matrix and created the porting/compatibility contract. Native Android capability inventory remains unverified. See [Pass 3 outcome](outcomes/pass-03.md). **Decision: Pass** for the source-grounded specification only.
+
+## Pass 4 execution record
+
+Recorded MWA/Muse Space/Muse/WW/Central ownership, identity and delegated authorization requirements, capability/event contracts, data ownership, execution verification and deployment boundaries. No runtime bridge was deployed or tested. See [Pass 4 outcome](outcomes/pass-04.md). **Decision: Pass** for architecture definition only.
+
+## Pass 5 execution record
+
+Initialized the previously empty `gemquota/mwa` repository with a React/TypeScript/Vite shell, responsive navigation, original Space section placeholders and MWA extension navigation. Added porting and shell implementation documentation. No dependency installation, typecheck, build, browser test or Android device test was run in this environment. See [Pass 5 outcome](outcomes/pass-05.md). **Decision: Blocked** pending build and browser acceptance.
