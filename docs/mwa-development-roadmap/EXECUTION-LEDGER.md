@@ -7,7 +7,7 @@
 | Pass | Phase | Scope | Status | Commit/evidence |
 |---:|---|---|---|---|
 | 1 | 1 | Muse App capability audit | **Blocked — partial audit** | [Outcome](outcomes/pass-01.md); source-only Space audit |
-| 2 | 1 | MWA repository and architecture audit | Planned | — |
+| 2 | 1 | MWA repository and architecture audit | **Blocked — available repositories audited; primary MWA/native/live bridge unavailable** | [Outcome](outcomes/pass-02.md); audited Muse Space, WW, Central source |
 | 3 | 1 | Feature parity specification | Planned | — |
 | 4 | 1 | Shared architecture foundation | Planned | — |
 | 5 | 2 | Application shell and navigation | Planned | — |
@@ -75,3 +75,10 @@ For each pass record owner, start/end date, scope changes, repositories/paths, c
 - **Deferred:** Explicitly moved with rationale and dependency impact.
 
 Timeouts are not automatic failures. An unsupported agent success claim is not evidence.
+
+
+## Pass 2 execution record
+
+Audited Muse Space, WW and Central at the heads recorded in [Pass 2 outcome](outcomes/pass-02.md). Identified reusable source and explicit implementation boundaries. The primary MWA repository was not found in the connected `gemquota` search; native Muse source/runtime and live reciprocal bridge evidence remain unavailable. No tests were run in the phone, Muse host or Central deployment environments during this source audit.
+
+**Decision:** Pass 2 remains Blocked. Resume when the primary MWA and native Muse sources are identified and runtime bridge acceptance can be performed. See [Pass 2 outcome](outcomes/pass-02.md).
