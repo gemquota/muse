@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import { assertOutboxIdempotencyMatch } from "../server/src/integration";
 
 const migration = await Bun.file(
   "drizzle/0011_central_integration_outbox.sql",
@@ -119,5 +120,36 @@ describe("Central integration persistence migration", () => {
     expect(source ?? null).toBeNull();
     expect(event ?? null).toBeNull();
     db.close();
+  });
+});
+
+
+describe("outbox idempotency invariant", () => {
+  const event = {
+    eventType: "work.queued",
+    schemaVersion: "1",
+    aggregateType: "work_item",
+    aggregateId: "42",
+    correlationId: "trace-1",
+    payloadJson: '{"status":"queued","workId":42}',
+  };
+
+  test("accepts an exact replay of the same event", () => {
+    expect(() => assertOutboxIdempotencyMatch({ ...event }, { ...event })).not.toThrow();
+  });
+
+  test("rejects reuse of an idempotency key for a different payload or envelope", () => {
+    expect(() => assertOutboxIdempotencyMatch(
+      { ...event },
+      { ...event, payloadJson: '{"status":"done","workId":42}' },
+    )).toThrow(/different event contents/);
+    expect(() => assertOutboxIdempotencyMatch(
+      { ...event },
+      { ...event, destination: "different" },
+    )).not.toThrow();
+    expect(() => assertOutboxIdempotencyMatch(
+      { ...event },
+      { ...event, aggregateId: "43" },
+    )).toThrow(/different event contents/);
   });
 });
