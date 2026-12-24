@@ -6,6 +6,7 @@ on:
     paths:
       - "server/src/actions.ts"
       - "server/src/connector-operations.ts"
+      - "server/src/gemini-review.ts"
       - "server/src/catalog.ts"
       - "server/src/schema.ts"
       - "drizzle/**"
