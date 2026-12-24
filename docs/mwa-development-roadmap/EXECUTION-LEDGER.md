@@ -1,10 +1,12 @@
 # MWA Programme Execution Ledger
 
-**Baseline:** 48 passes (42 planned + 6 contingency). **Initial status:** all planned passes are Planned. This ledger does not claim implementation outcomes.
+**Baseline:** 48 passes (42 planned + 6 contingency).
+
+## Pass status register
 
 | Pass | Phase | Scope | Status | Commit/evidence |
 |---:|---|---|---|---|
-| 1 | 1 | Muse App capability audit | Planned | — |
+| 1 | 1 | Muse App capability audit | **Blocked — partial audit** | [Outcome](outcomes/pass-01.md); source-only Space audit |
 | 2 | 1 | MWA repository and architecture audit | Planned | — |
 | 3 | 1 | Feature parity specification | Planned | — |
 | 4 | 1 | Shared architecture foundation | Planned | — |
@@ -53,8 +55,23 @@
 | 47 | Reserve | Performance/security/reliability | Reserved | — |
 | 48 | Reserve | Final acceptance/release blockers | Reserved | — |
 
+## Pass 1 execution record
+
+The current Space source was audited at commit `06a3795387c55291efcc05efbdcd14c5372f84da`. It contains a workspace hub with 16 top-level sections, seven unified content kinds, task/integration infrastructure and explicit platform boundaries. It is not the native Android app source. The MWA primary product repository was not identified in the connected `gemquota` repository search.
+
+**Decision:** Pass 1 remains Blocked. Resume when native Muse app source/live audit evidence and MWA product repository identity are available. See [Pass 1 outcome](outcomes/pass-01.md).
+
 ## Update protocol
-For each pass record start/end date, owner, scope changes, repositories/paths, commit SHA(s), exact test commands/results, runtime evidence, known gaps and final status. Link the individual pass specification.
+
+For each pass record owner, start/end date, scope changes, repositories/paths, commit SHA(s), exact test commands/results, runtime evidence, known gaps and final status. Link the individual pass specification and outcome report.
 
 ## Status definitions
-Planned; In progress; Blocked (dependency/access missing); Fail (attempted work misses criteria); Pass (criteria supported by evidence); Deferred (explicitly moved with rationale and dependency impact). Timeouts are not automatic failures. An agent's unsupported success statement is not evidence.
+
+- **Planned:** Not started.
+- **In progress:** Work has started and scope is understood.
+- **Blocked:** Missing external evidence, access or dependency prevents completion.
+- **Fail:** Attempted implementation does not meet criteria.
+- **Pass:** All acceptance criteria have evidence and no critical regression remains.
+- **Deferred:** Explicitly moved with rationale and dependency impact.
+
+Timeouts are not automatic failures. An unsupported agent success claim is not evidence.

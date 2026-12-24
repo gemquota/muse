@@ -1,6 +1,6 @@
 # MWA Development Programme
 
-The authoritative roadmap, pass specifications and delivery governance for MWA.
+The authoritative roadmap, pass specifications, pass outcome reports and programme governance for MWA.
 
 - [Full roadmap](ROADMAP.md)
 - [Architecture](ARCHITECTURE.md)
@@ -11,7 +11,7 @@ The authoritative roadmap, pass specifications and delivery governance for MWA.
 - [Decision log](DECISION-LOG.md)
 - [Contingency plan](CONTINGENCY-PLAN.md)
 
-**Estimate: 48 passes.** 42 planned development passes and 6 contingency passes. All passes begin as Planned; no completed work is implied.
+**Estimate: 48 passes.** 42 planned development passes and 6 contingency passes.
 
 ## Individual pass specifications
 - [Pass 01: Muse App capability audit](passes/pass-01.md)
@@ -56,3 +56,8 @@ The authoritative roadmap, pass specifications and delivery governance for MWA.
 - [Pass 40: Advanced administration](passes/pass-40.md)
 - [Pass 41: Full-system validation](passes/pass-41.md)
 - [Pass 42: Production release](passes/pass-42.md)
+
+## Pass outcomes
+- [Pass 1 outcome: Muse App capability audit](outcomes/pass-01.md)
+
+Pass specifications are plans. Outcome reports record what was actually inspected, implemented and verified. Do not mark a pass complete based on source declarations, documentation or unverified claims.

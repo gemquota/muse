@@ -1,34 +1,31 @@
 # Pass 1: Muse App capability audit
 
 - **Phase:** 1. Product audit and foundations
-- **Status:** Planned
-- **Estimate:** One focused development cycle
-- **Dependency:** Previous pass and its accepted outputs, unless dependency review documents safe parallel work.
+- **Status:** **BLOCKED — partial audit completed**
+- **Audited scope:** Current `gemquota/muse` Space source only
+- **Outcome:** [Pass 1 outcome report](../outcomes/pass-01.md)
 
 ## Objective
-Inventory every native screen, journey, setting, agent interaction, tool and platform capability from source and runtime evidence.
+Inventory every native screen, user journey, setting, agent interaction, tool, file/resource operation, lifecycle event and platform-specific capability. Record evidence from source, runtime behaviour and existing documentation.
 
-## Expected outcome
-A stable-ID capability catalogue with behaviour, ownership, dependencies, permissions and acceptance criteria.
+## Actual result
+The current repository was audited and its 16 sections, seven unified content kinds, server action families, persistence model, integration contracts and documented limitations were catalogued.
 
-## Required execution
-1. Inspect current implementation, tests and repository history before editing.
-2. Reuse working code and contracts; record evidence before proposing rewrites.
-3. Implement in the correct owning component/repository and update interface docs.
-4. Add automated tests and reproducible acceptance steps.
-5. Record migrations, security implications, host limitations and unresolved dependencies.
+This repository identifies itself as a Muse workspace hub Space built with the Space SDK. It is not the native Android app source and must not be treated as a complete native Muse feature inventory. A separate MWA primary web-app repository was not identified in the connected GitHub search scoped to `gemquota`.
 
-## Acceptance checklist
-- [ ] Objective implemented in the correct component.
-- [ ] Relevant automated tests pass.
-- [ ] End-to-end test passes where a runtime boundary is crossed.
-- [ ] Identity, permissions, provenance and audit are preserved.
-- [ ] Documentation and capability/status inventories updated.
-- [ ] Commit SHA(s), test commands and outcome evidence recorded in the ledger.
-- [ ] No unresolved critical regression remains.
+## Acceptance status
+- [x] Current Space source inventory recorded.
+- [x] Main UI sections and data kinds recorded.
+- [x] Server action families and persistence entities recorded.
+- [x] Integration boundaries and documented limitations recorded.
+- [ ] Native Muse Android screens and capabilities inventoried.
+- [ ] MWA primary product repository identified and its scope distinguished from MWA Space.
+- [ ] Native-to-MWA capability catalogue has complete source evidence and acceptance criteria.
 
-## Evidence to record
-Repositories and changed paths; commit SHA(s); exact test commands/environment/results; API traces, logs, screenshots or artifacts as applicable; known gaps and follow-up decisions.
+## Blockers
+1. Native Muse App source or structured live audit access is required.
+2. Identify the separate MWA web-app repository, or confirm that it has not yet been created.
+3. Host runtime validation must be performed in the Muse Space environment; static source inspection is not a build pass.
 
-## Exit status
-Use **PASS** only when acceptance criteria are supported by evidence. Use **BLOCKED** for missing external access/dependencies and **FAIL** when attempted work does not meet criteria. A timeout is ambiguous, not automatically a failure.
+## Exit decision
+**Do not mark Pass 1 PASS.** The available Space source audit is useful and complete within its scope, but the pass objective explicitly requires the native Muse App inventory. Resume Pass 1 when native evidence and MWA repository identity are available.
