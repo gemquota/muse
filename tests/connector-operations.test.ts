@@ -18,7 +18,7 @@ describe("connector operation intent migration", () => {
   });
 });
 
-import { assertGeminiReviewCallbackToken } from "../server/src/gemini-review";
+import { assertGeminiReviewCallbackReplay, assertGeminiReviewCallbackToken } from "../server/src/gemini-review";
 import {
   assertConnectorApprovalBinding,
   assertConnectorLease,
@@ -95,5 +95,37 @@ describe("WW Gemini review callback authentication", () => {
     expect(() => assertGeminiReviewCallbackToken("sha256-token", "sha256-token")).not.toThrow();
     expect(() => assertGeminiReviewCallbackToken("sha256-token", "other-token")).toThrow(/invalid/);
     expect(() => assertGeminiReviewCallbackToken("", "sha256-token")).toThrow(/invalid/);
+  });
+});
+
+
+describe("WW Gemini review callback replay handling", () => {
+  const completed = {
+    status: "completed" as const,
+    responseSha256: "response-hash",
+    providerEvidence: "WW session gemini-chat-1",
+    conversationId: "gemini-chat-1",
+  };
+
+  test("accepts an identical callback replay", () => {
+    expect(() => assertGeminiReviewCallbackReplay(completed, { ...completed })).not.toThrow();
+    expect(() => assertGeminiReviewCallbackReplay(completed, {
+      ...completed, conversationId: null,
+    })).not.toThrow();
+  });
+
+  test("rejects a conflicting outcome, response, evidence or conversation", () => {
+    expect(() => assertGeminiReviewCallbackReplay(completed, {
+      ...completed, status: "failed",
+    })).toThrow(/different outcome/);
+    expect(() => assertGeminiReviewCallbackReplay(completed, {
+      ...completed, responseSha256: "other-response",
+    })).toThrow(/different outcome/);
+    expect(() => assertGeminiReviewCallbackReplay(completed, {
+      ...completed, providerEvidence: "other session",
+    })).toThrow(/different outcome/);
+    expect(() => assertGeminiReviewCallbackReplay(completed, {
+      ...completed, conversationId: "other-chat",
+    })).toThrow(/different outcome/);
   });
 });
