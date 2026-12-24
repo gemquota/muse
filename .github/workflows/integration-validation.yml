@@ -5,6 +5,7 @@ on:
     branches: ["feat/muse-integration-stack"]
     paths:
       - "server/src/actions.ts"
+      - "server/src/connector-operations.ts"
       - "server/src/catalog.ts"
       - "server/src/schema.ts"
       - "drizzle/**"
