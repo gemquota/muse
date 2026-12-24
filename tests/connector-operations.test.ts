@@ -17,3 +17,74 @@ describe("connector operation intent migration", () => {
     db.close();
   });
 });
+
+import {
+  assertConnectorApprovalBinding,
+  assertConnectorLease,
+  assertIndependentConnectorVerification,
+  resolveConnectorExecutionOutcome,
+} from "../server/src/connector-operations";
+
+describe("connector operation lifecycle guards", () => {
+  test("approval requires exact payload and full envelope digest", () => {
+    const valid = {
+      storedPayloadHash: "payload-hash",
+      actualPayloadHash: "payload-hash",
+      storedApprovalDigest: "approval-digest",
+      actualApprovalDigest: "approval-digest",
+      submittedApprovalDigest: "approval-digest",
+      status: "prepared",
+      approvedDigest: null,
+    };
+    expect(() => assertConnectorApprovalBinding(valid)).not.toThrow();
+    expect(() => assertConnectorApprovalBinding({ ...valid, submittedApprovalDigest: "wrong" })).toThrow(/digest/);
+    expect(() => assertConnectorApprovalBinding({ ...valid, actualPayloadHash: "tampered" })).toThrow(/digest/);
+    expect(() => assertConnectorApprovalBinding({
+      ...valid, status: "approved", approvedDigest: "old-digest",
+    })).toThrow(/digest/);
+  });
+
+  test("execution lease requires processing state, exact token and unexpired lease", () => {
+    const valid = {
+      status: "processing",
+      storedLeaseToken: "lease-1",
+      storedLeaseExpiresAtMs: 20_000,
+      submittedLeaseToken: "lease-1",
+      nowMs: 10_000,
+    };
+    expect(() => assertConnectorLease(valid)).not.toThrow();
+    expect(() => assertConnectorLease({ ...valid, submittedLeaseToken: "stale" })).toThrow(/lease/);
+    expect(() => assertConnectorLease({ ...valid, storedLeaseExpiresAtMs: 10_000 })).toThrow(/lease/);
+    expect(() => assertConnectorLease({ ...valid, status: "approved" })).toThrow(/lease/);
+  });
+
+  test("provider success remains pending independent verification", () => {
+    expect(resolveConnectorExecutionOutcome("succeeded", 1, 8, 10_000)).toEqual({
+      status: "verification_pending", nextAttemptAtMs: null, retryExhausted: false,
+    });
+    expect(resolveConnectorExecutionOutcome("unknown", 1, 8, 10_000).status).toBe("outcome_unknown");
+    expect(resolveConnectorExecutionOutcome("failed", 1, 8, 10_000).status).toBe("failed");
+  });
+
+  test("retries are bounded and use backoff", () => {
+    expect(resolveConnectorExecutionOutcome("retry", 1, 8, 10_000)).toEqual({
+      status: "approved", nextAttemptAtMs: 12_000, retryExhausted: false,
+    });
+    expect(resolveConnectorExecutionOutcome("retry", 8, 8, 10_000)).toEqual({
+      status: "failed", nextAttemptAtMs: null, retryExhausted: true,
+    });
+  });
+
+  test("owner-executed work cannot be independently verified", () => {
+    const valid = {
+      executorIdentity: "muse:agent-1",
+      dispatchedAtMs: 10_000,
+      observedAtMs: 11_000,
+      nowMs: 12_000,
+    };
+    expect(() => assertIndependentConnectorVerification(valid)).not.toThrow();
+    expect(() => assertIndependentConnectorVerification({ ...valid, executorIdentity: "owner" })).toThrow(/independently/);
+    expect(() => assertIndependentConnectorVerification({ ...valid, observedAtMs: 9_000 })).toThrow(/after dispatch/);
+    expect(() => assertIndependentConnectorVerification({ ...valid, observedAtMs: 13_000 })).toThrow(/future/);
+  });
+});
