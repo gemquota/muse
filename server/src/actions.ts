@@ -23,7 +23,7 @@ import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, like, or } from 
 import { contracts } from "@space/privileged";
 import * as schema from "./schema";
 import { assertOutboxIdempotencyMatch } from "./integration";
-import { assertGeminiReviewCallbackToken } from "./gemini-review";
+import { assertGeminiReviewCallbackReplay, assertGeminiReviewCallbackToken } from "./gemini-review";
 import {
   assertConnectorApprovalBinding,
   assertConnectorLease,
@@ -6281,13 +6281,18 @@ export const Actions = {
       }
       const responseSha256 = await sha256Hex(args.response);
       if (meta.reviewStatus !== "queued") {
-        const sameResult =
-          meta.reviewStatus === args.status &&
-          meta.responseSha256 === responseSha256 &&
-          meta.providerEvidence === args.evidence &&
-          (args.conversationId === undefined || args.conversationId === null || meta.conversationId === args.conversationId);
-        if (sameResult) return { ok: true, status: args.status };
-        throw new Error("Gemini review has already been completed with a different outcome.");
+        assertGeminiReviewCallbackReplay({
+          status: meta.reviewStatus as "completed" | "blocked" | "failed",
+          responseSha256: typeof meta.responseSha256 === "string" ? meta.responseSha256 : "",
+          providerEvidence: typeof meta.providerEvidence === "string" ? meta.providerEvidence : "",
+          conversationId: typeof meta.conversationId === "string" ? meta.conversationId : null,
+        }, {
+          status: args.status,
+          responseSha256,
+          providerEvidence: args.evidence,
+          conversationId: args.conversationId,
+        });
+        return { ok: true, status: args.status };
       }
       const prompt = typeof meta.prompt === "string" ? meta.prompt : "";
       const body = [
