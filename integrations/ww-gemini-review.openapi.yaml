@@ -71,14 +71,18 @@ paths:
                   conversation_id:
                     type: string
                     nullable: true
+        "400":
+          description: Empty or invalid review prompt
         "401":
           description: Missing or invalid WW API key
+        "429":
+          description: WW API rate limit exceeded. Retry after the supplied Retry-After interval.
         "409":
           description: Conversation ID does not belong to this active review session
         "502":
           description: Gemini Web request failed
         "503":
-          description: Gemini Web session or local backend unavailable
+          description: Gemini Web session, local backend or API authentication configuration unavailable
 components:
   securitySchemes:
     WWApiKey:
