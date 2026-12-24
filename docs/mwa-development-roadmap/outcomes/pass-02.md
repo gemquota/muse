@@ -11,7 +11,7 @@ The available repositories contain substantial, reusable implementation, but the
 - `gemquota/muse` is the MWA Space implementation. It is a host-SDK Space with a large workspace UI, typed action surface, persistence and integration lifecycle framework.
 - `gemquota/ww` is a device-local Gemini/terminal/browser workspace with a shared ConversationRuntime, authenticated local API, approval-gated tools and RAB Android execution.
 - `gemquota/central` is a file-backed coordination and knowledge repository with a static dashboard, agent workspace tooling and validation. Its own security and Muse integration documents explicitly say it is not an authenticated runtime API or deployed bridge.
-- A separate primary MWA application repository was not identified by GitHub repository search scoped to `gemquota`. This does not establish that no repository exists outside that scope.
+- The primary MWA repository is `gemquota/mwa`, created 2026-12-24 and described as “Muse Web App”. A fresh metadata/tree check on 2026-12-25 confirmed it had size 0 and no Git tree before Pass 5 initialized it.
 - The native Muse Android application source was not available in the inspected repositories, so native parity cannot be established.
 
 The key architecture correction is to treat MWA as the primary product and MWA Space as its shared capability gateway, not to mistake the existing Space application for the primary MWA web application.
@@ -26,7 +26,7 @@ The key architecture correction is to treat MWA as the primary product and MWA S
 | Primary MWA | `gemquota/mwa` (empty repository at audit time) | Muse Space web port plus extended integrations/capabilities | Identified; implementation absent |
 | Native Muse Android | Not identified in inspected repository set | Native app and native agent | Blocked |
 
-The initial repository search preceded the user's clarification. A direct repository metadata lookup confirms `gemquota/mwa` exists, is named “Muse Web App”, and is empty at the time of inspection. `gemquota/central` was found and its main tree was readable.
+The initial repository search preceded the user's clarification. The direct metadata and empty-tree check established that `gemquota/mwa` exists but had no commits or source files when rechecked for Passes 3–5. Pass 5 subsequently created the initial MWA shell. `gemquota/central` was found and its main tree was readable.
 
 ## 2. Reusable implementation
 
@@ -141,3 +141,8 @@ This was a source/repository audit. It did not execute tests in the WW phone env
 ## Exit decision
 
 **BLOCKED.** The available architecture and source audit is complete enough to inform Pass 3, but Pass 2's full acceptance criteria are not met because the primary MWA repository, native Muse source/runtime evidence and live reciprocal integration evidence are missing. Do not mark Pass 2 PASS.
+
+
+## Amendment — repository identity and Pass 5 initialization (2026-12-25)
+
+The user's repository clarification is authoritative: `gemquota/mwa` is the primary Muse Web App; `gemquota/muse` is the direct Muse Space implementation copy and shared baseline. The MWA repository was rechecked immediately before implementation and was still empty (metadata size 0; Git tree endpoint returned 409, “Git Repository is empty”). Pass 5 then initialized MWA with a React/TypeScript/Vite shell. The original audit finding that the primary product was not identified is superseded. Native Muse source/runtime and authenticated live reciprocal bridges remain unavailable and are still blockers.
