@@ -26,7 +26,7 @@
 
 ## Verification
 
-- CI workflow was triggered for the final settings documentation commit: [run 51805047694](https://github.com/gemquota/mwa/actions/runs/51805047694). At the time of this report it was queued; no successful build claim is made yet.
+- CI passed for commit `6beb014d0061af7ed65500122834db1274cf166a`: dependency installation, strict TypeScript typecheck and Vite production build all succeeded in [run 51805047694](https://github.com/gemquota/mwa/actions/runs/51805047694).
 - No component test suite or browser automation exists in the repository.
 - No deployed preferences API, database persistence, notification delivery, cross-device sync or agent workflow enforcement exists.
 - Theme, density and reduced motion are implemented as device-local browser preferences only.
