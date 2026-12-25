@@ -1,34 +1,40 @@
 # Pass 7: Workspace and Space management
 
 - **Phase:** 2. MWA core application
-- **Status:** Planned
+- **Status:** In progress; browser client committed, backend acceptance blocked
 - **Estimate:** One focused development cycle
-- **Dependency:** Previous pass and its accepted outputs, unless dependency review documents safe parallel work.
+- **Dependency:** Pass 6 identity contract; server implementation remains a prerequisite for end-to-end acceptance.
 
 ## Objective
 Implement workspace/Space discovery, creation, opening, configuration, ownership and lifecycle.
 
-## Expected outcome
-Users can create/open/configure authorized Spaces with persisted state and enforced boundaries.
+## Implemented scope
+- Workspace catalogue and active-workspace selection.
+- Workspace creation and activation.
+- Space catalogue with seven compatible content kinds.
+- Space creation, details, pinning, archiving/restoration and folder assignment.
+- Nested folder creation and hierarchical folder paths.
+- Search, folder filter, archive filter, grid/list layouts and pinned-first ordering.
+- Explicit MWA-owned versus remote Muse-hosted ownership.
+- Remote launch gate requiring host availability, explicit authorization and an HTTPS launch URL.
+- Credentialed API client and honest unavailable/error states.
 
-## Required execution
-1. Inspect current implementation, tests and repository history before editing.
-2. Reuse working code and contracts; record evidence before proposing rewrites.
-3. Implement in the correct owning component/repository and update interface docs.
-4. Add automated tests and reproducible acceptance steps.
-5. Record migrations, security implications, host limitations and unresolved dependencies.
+## Required execution and acceptance
+1. Inspect current implementation, tests and repository history before editing. **Complete.**
+2. Reuse working code and contracts; record evidence before proposing rewrites. **Complete.**
+3. Implement in the correct owning component/repository and update interface docs. **Client implementation committed.**
+4. Add automated tests and reproducible acceptance steps. **CI typecheck/build; component and E2E tests remain absent.**
+5. Record migrations, security implications, host limitations and unresolved dependencies. **Documented.**
 
-## Acceptance checklist
-- [ ] Objective implemented in the correct component.
-- [ ] Relevant automated tests pass.
-- [ ] End-to-end test passes where a runtime boundary is crossed.
-- [ ] Identity, permissions, provenance and audit are preserved.
-- [ ] Documentation and capability/status inventories updated.
-- [ ] Commit SHA(s), test commands and outcome evidence recorded in the ledger.
-- [ ] No unresolved critical regression remains.
+## API contract
+See [MWA workspace and Space API contract](https://github.com/gemquota/mwa/blob/main/docs/WORKSPACE-AND-SPACES.md). It defines the intended endpoints; no server implementation is claimed.
 
-## Evidence to record
-Repositories and changed paths; commit SHA(s); exact test commands/environment/results; API traces, logs, screenshots or artifacts as applicable; known gaps and follow-up decisions.
+## Security constraints
+- Server derives ownership, membership, role, host status and authorization.
+- Every operation enforces workspace membership, granular permissions, tenant isolation and audit.
+- Remote Muse host access requires independent delegated authorization.
+- Remote launch links are accepted only as HTTPS and only when the server reports an available host and authorized identity.
+- A successful request is not assumed until the server returns the updated record.
 
 ## Exit status
-Use **PASS** only when acceptance criteria are supported by evidence. Use **BLOCKED** for missing external access/dependencies and **FAIL** when attempted work does not meet criteria. A timeout is ambiguous, not automatically a failure.
+Use **PASS** only when persistence, authorization, remote-host behavior and end-to-end criteria have evidence. Current status is **BLOCKED** by missing backend, database and host adapter.
