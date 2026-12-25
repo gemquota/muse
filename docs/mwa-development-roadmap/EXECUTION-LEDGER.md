@@ -12,7 +12,7 @@
 | 4 | 1 | Shared architecture foundation | **Pass — target architecture documented; runtime unverified** | [Outcome](outcomes/pass-04.md); ownership/security/transport contracts |
 | 5 | 2 | Application shell and navigation | **Blocked — shell committed; build/browser acceptance not run** | [Outcome](outcomes/pass-05.md); MWA commits listed in outcome |
 | 6 | 2 | Authentication and user management | **Blocked — client contracts/UI committed; server identity and persistence absent** | [Outcome](outcomes/pass-06.md); MWA commits listed in outcome |
-| 7 | 2 | Workspace and Space management | Planned | — |
+| 7 | 2 | Workspace and Space management | **Blocked — client committed; backend and host acceptance absent** | [Outcome](outcomes/pass-07.md); MWA commits 1ef14b0, 76248db, c91801d, dc3d2c9, 96489ee, a3f83e5, ec8a7a8 |
 | 8 | 2 | Settings and preferences | Planned | — |
 | 9 | 2 | Shared data and persistence | Planned | — |
 | 10 | 2 | Responsive browser experience | Planned | — |
@@ -100,3 +100,12 @@ Initialized the previously empty `gemquota/mwa` repository with a React/TypeScri
 ## Pass 6 execution record
 
 Implemented typed MWA session/user/membership/role contracts, a credentialed API client, server-sourced session status, a workspace member list and invitation form. Added the identity/security contract covering session lifecycle, role/permission boundaries, tenant isolation, CSRF/CORS, audit and remote delegation. No backend, database, identity provider or mail provider is configured; no login or administrative operation can yet succeed. No build or security tests were run. See [Pass 6 outcome](outcomes/pass-06.md). **Decision: Blocked** pending server-side identity and end-to-end acceptance.
+
+
+## Pass 7 execution record
+
+Implemented the workspace/Space management browser surface in the primary gemquota/mwa product. The client now defines workspace listing/creation/switching, Space catalogue/create/update, nested folders, search, folder/archive filters, grid/list layouts, pin/archive actions, Space ownership metadata and a gated remote launch link. API and security contracts are documented in gemquota/mwa/docs/WORKSPACE-AND-SPACES.md.
+
+CI evidence: API client commit passed run [51787331425](https://github.com/gemquota/mwa/actions/runs/51787331425). The first strict TypeScript run caught an unused helper; it was removed and workspace creation activation was fixed. The corrected revision passed run [51787419976](https://github.com/gemquota/mwa/actions/runs/51787419976). The latest refinement commit ec8a7a8 added nested folder paths and HTTPS-only launch links; run [51787470591](https://github.com/gemquota/mwa/actions/runs/51787470591) was queued when recorded.
+
+No MWA API/database, live persistence, server-side membership enforcement, remote Muse host adapter or browser/device E2E test exists. **Decision: Blocked** until those dependencies and acceptance evidence exist. See [Pass 7 outcome](outcomes/pass-07.md).
