@@ -11,7 +11,7 @@
 | 3 | 1 | Feature parity specification | **Pass — Space-source mapping complete; native parity unverified** | [Outcome](outcomes/pass-03.md); matrix + port contract |
 | 4 | 1 | Shared architecture foundation | **Pass — target architecture documented; runtime unverified** | [Outcome](outcomes/pass-04.md); ownership/security/transport contracts |
 | 5 | 2 | Application shell and navigation | **Blocked — shell committed; build/browser acceptance not run** | [Outcome](outcomes/pass-05.md); MWA commits listed in outcome |
-| 6 | 2 | Authentication and user management | Planned | — |
+| 6 | 2 | Authentication and user management | **Blocked — client contracts/UI committed; server identity and persistence absent** | [Outcome](outcomes/pass-06.md); MWA commits listed in outcome |
 | 7 | 2 | Workspace and Space management | Planned | — |
 | 8 | 2 | Settings and preferences | Planned | — |
 | 9 | 2 | Shared data and persistence | Planned | — |
@@ -57,9 +57,9 @@
 
 ## Pass 1 execution record
 
-The current Space source was audited at commit `06a3795387c55291efcc05efbdcd14c5372f84da`. It contains a workspace hub with 16 top-level sections, seven unified content kinds, task/integration infrastructure and explicit platform boundaries. It is not the native Android app source. The MWA primary product repository was not identified in the connected `gemquota` repository search.
+The current Space source was audited at commit `06a3795387c55291efcc05efbdcd14c5372f84da`. It contains a workspace hub with 16 top-level sections, seven unified content kinds, task/integration infrastructure and explicit platform boundaries. It is not the native Android app source. The native Android Muse application source/runtime remains unavailable; the primary MWA repository was subsequently identified as `gemquota/mwa` and initialized in Pass 5.
 
-**Decision:** Pass 1 remains Blocked. Resume when native Muse app source/live audit evidence and MWA product repository identity are available. See [Pass 1 outcome](outcomes/pass-01.md).
+**Decision:** Pass 1 remains Blocked for native-app parity. MWA repository identity is now resolved; resume the native audit when native Muse source/runtime evidence is available. See [Pass 1 outcome](outcomes/pass-01.md).
 
 ## Update protocol
 
@@ -79,7 +79,7 @@ Timeouts are not automatic failures. An unsupported agent success claim is not e
 
 ## Pass 2 execution record
 
-Audited Muse Space, WW and Central at the heads recorded in [Pass 2 outcome](outcomes/pass-02.md). Identified reusable source and explicit implementation boundaries. The primary MWA repository was not found in the connected `gemquota` search; native Muse source/runtime and live reciprocal bridge evidence remain unavailable. No tests were run in the phone, Muse host or Central deployment environments during this source audit.
+Audited Muse Space, WW and Central at the heads recorded in [Pass 2 outcome](outcomes/pass-02.md). Identified reusable source and explicit implementation boundaries. The primary MWA repository is confirmed as `gemquota/mwa`; it was empty at audit time and initialized in Pass 5. Native Muse source/runtime and live reciprocal bridge evidence remain unavailable. No tests were run in the phone, Muse host or Central deployment environments during this source audit.
 
 **Decision:** Pass 2 remains Blocked. Resume when the primary MWA and native Muse sources are identified and runtime bridge acceptance can be performed. See [Pass 2 outcome](outcomes/pass-02.md).
 
@@ -95,3 +95,8 @@ Recorded MWA/Muse Space/Muse/WW/Central ownership, identity and delegated author
 ## Pass 5 execution record
 
 Initialized the previously empty `gemquota/mwa` repository with a React/TypeScript/Vite shell, responsive navigation, original Space section placeholders and MWA extension navigation. Added porting and shell implementation documentation. No dependency installation, typecheck, build, browser test or Android device test was run in this environment. See [Pass 5 outcome](outcomes/pass-05.md). **Decision: Blocked** pending build and browser acceptance.
+
+
+## Pass 6 execution record
+
+Implemented typed MWA session/user/membership/role contracts, a credentialed API client, server-sourced session status, a workspace member list and invitation form. Added the identity/security contract covering session lifecycle, role/permission boundaries, tenant isolation, CSRF/CORS, audit and remote delegation. No backend, database, identity provider or mail provider is configured; no login or administrative operation can yet succeed. No build or security tests were run. See [Pass 6 outcome](outcomes/pass-06.md). **Decision: Blocked** pending server-side identity and end-to-end acceptance.
