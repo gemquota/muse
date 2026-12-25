@@ -1,34 +1,28 @@
 # Pass 10: Responsive browser experience
 
 - **Phase:** 2. MWA core application
-- **Status:** Planned
-- **Estimate:** One focused development cycle
-- **Dependency:** Previous pass and its accepted outputs, unless dependency review documents safe parallel work.
+- **Status:** Blocked — responsive and keyboard improvements implemented; real-device/browser acceptance pending
+- **Dependency:** Pass 5 shell, Pass 7 workspace catalogue and Pass 8 device preferences.
 
 ## Objective
-Complete Chrome-first mobile/desktop behaviour, touch, adaptive layouts, browser capability detection and accessibility.
+Complete Chrome-first mobile/desktop behavior, touch, adaptive layouts, browser capability handling and accessibility.
 
-## Expected outcome
-Critical workflows pass on supported Chrome mobile/desktop; browser limitations are explicit.
+## Implemented
+- Desktop/tablet/mobile responsive breakpoints, including narrow-screen and landscape-phone handling.
+- Safe-area insets for notched devices and gesture navigation.
+- Touch-target sizing for coarse-pointer devices.
+- Keyboard Escape handling for the mobile navigation drawer.
+- Skip-to-main-content link, visible focus treatment, aria-current and expanded-state semantics.
+- System reduced-motion preference in addition to explicit device setting.
+- Layout overflow containment and responsive catalogue/forms/dialogs.
+- Capability limits documented; no service worker, push or background sync claims.
 
-## Required execution
-1. Inspect current implementation, tests and repository history before editing.
-2. Reuse working code and contracts; record evidence before proposing rewrites.
-3. Implement in the correct owning component/repository and update interface docs.
-4. Add automated tests and reproducible acceptance steps.
-5. Record migrations, security implications, host limitations and unresolved dependencies.
-
-## Acceptance checklist
-- [ ] Objective implemented in the correct component.
-- [ ] Relevant automated tests pass.
-- [ ] End-to-end test passes where a runtime boundary is crossed.
-- [ ] Identity, permissions, provenance and audit are preserved.
-- [ ] Documentation and capability/status inventories updated.
-- [ ] Commit SHA(s), test commands and outcome evidence recorded in the ledger.
-- [ ] No unresolved critical regression remains.
-
-## Evidence to record
-Repositories and changed paths; commit SHA(s); exact test commands/environment/results; API traces, logs, screenshots or artifacts as applicable; known gaps and follow-up decisions.
+## Required acceptance
+- Chrome Android at 320px, 360px, 390px and tablet widths.
+- Desktop Chrome at 1280px and 1440px.
+- Portrait and landscape, browser zoom, keyboard-only navigation, screen reader, reduced motion and touch.
+- Verify no horizontal overflow, clipped controls, keyboard traps or unreachable actions.
+- Confirm focus restoration and drawer behavior with actual assistive technology.
 
 ## Exit status
-Use **PASS** only when acceptance criteria are supported by evidence. Use **BLOCKED** for missing external access/dependencies and **FAIL** when attempted work does not meet criteria. A timeout is ambiguous, not automatically a failure.
+**BLOCKED** until Chrome mobile and desktop device checks, visual contrast and screen-reader acceptance are recorded. CI can verify typecheck/build only; it cannot prove touch ergonomics or viewport behavior.
