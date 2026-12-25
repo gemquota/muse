@@ -12,11 +12,11 @@ Status meanings: **Source observed** means present in Space source; **Port plann
 |---|---|---|---|---|
 | SPACE-HOME | Home/workspace overview | `client/src/sections.tsx` HomeSection | Browser-native | Shell overview implemented; real data not connected |
 | NAV-SECTION | Main navigation and drawer | `App.tsx`, `drawer.tsx` | Browser-native | Basic MWA shell implemented; parity details pending |
-| CHAT-MAIN | Main conversation | `chat.tsx`, actions | Browser-native + agent adapter | Port planned |
-| CHAT-THREADS | Thread list/history | `chat.tsx`, actions/schema | Browser-native | Port planned |
-| CHAT-BRANCH | Whole-thread and message branching | `chat.tsx`, actions | Browser-native/shared contract | Port planned |
-| CHAT-PEER | Peer Muse conversations and two-way sync | `chat.tsx`, peer/sync actions | Shared contract + delegated delivery | Host/network adapter required |
-| CHAT-CHANNELS | Channel chat | `sections.tsx`, chat classification | Browser-native + sync adapter | Port planned |
+| CHAT-MAIN | Main conversation | `chat.tsx`, actions | Browser-native + agent adapter | Browser UI implemented; API backend absent |
+| CHAT-THREADS | Thread list/history | `chat.tsx`, actions/schema | Browser-native | List/history UI implemented; API backend absent |
+| CHAT-BRANCH | Whole-thread and message branching | `chat.tsx`, actions | Browser-native/shared contract | Whole-thread branch UI implemented; message-level branch pending |
+| CHAT-PEER | Peer Muse conversations and two-way sync | `chat.tsx`, peer/sync actions | Shared contract + delegated delivery | Not implemented; host/network adapter required |
+| CHAT-CHANNELS | Channel chat | `sections.tsx`, chat classification | Browser-native + sync adapter | Not implemented; channel adapter required |
 | CHAT-MAIN-HANDOFF | Ask Gang to publish instruction to real Muse main chat | `handoffToMainChat`, report callback | Host-delegated | Requires Muse host agent and callback identity validation |
 | SPACE-CATALOG | Space inventory, tiles and launch | `sections.tsx`, `tiles.tsx`, launch actions | Browser-native catalogue + host-delegated launch | Catalogue port planned; launch requires host |
 | CONTENT-IDEAS | Ideas and promotion | `KindSection`, promotion actions | Browser-native | Port planned |
@@ -61,4 +61,4 @@ For each native capability record a stable ID, entry point, behaviour, input/out
 
 ## Current target implementation
 
-The first MWA shell and navigation exist in `gemquota/mwa`; no Space feature beyond a shell overview is yet ported. See [Pass 5 outcome](outcomes/pass-05.md) and [porting contract](../PORTING-AND-COMPATIBILITY.md).
+MWA now includes workspace/Space management, preferences, shared-data cache foundations and a browser chat slice. Chat remains blocked on the authenticated MWA API and host delivery. See [Pass 11 outcome](outcomes/pass-11.md), [chat API contract](https://github.com/gemquota/mwa/blob/main/docs/CHAT-FUNCTIONALITY.md), and [porting contract](../PORTING-AND-COMPATIBILITY.md).
