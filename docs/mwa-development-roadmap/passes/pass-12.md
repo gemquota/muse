@@ -50,7 +50,7 @@ The bridge must derive actor/workspace identity from the session, independently 
 - [x] SSE status/tool/output event handling implemented.
 - [x] Stream loss is not treated as remote task failure.
 - [x] Protocol unit tests added and CI configured to run them.
-- [ ] Typecheck, unit tests and production build pass for final revision.
+- [x] Typecheck, unit tests and production build pass for final revision.
 - [ ] Authenticated MWA-to-Muse host invocation and callback verified end-to-end.
 - [ ] Tool permission enforcement, cancellation and audit trace verified.
 
