@@ -13,7 +13,7 @@
 | 5 | 2 | Application shell and navigation | **Blocked — shell committed; build/browser acceptance not run** | [Outcome](outcomes/pass-05.md); MWA commits listed in outcome |
 | 6 | 2 | Authentication and user management | **Blocked — client contracts/UI committed; server identity and persistence absent** | [Outcome](outcomes/pass-06.md); MWA commits listed in outcome |
 | 7 | 2 | Workspace and Space management | **Blocked — client committed; backend and host acceptance absent** | [Outcome](outcomes/pass-07.md); MWA commits 1ef14b0, 76248db, c91801d, dc3d2c9, 96489ee, a3f83e5, ec8a7a8 |
-| 8 | 2 | Settings and preferences | Planned | — |
+| 8 | 2 | Settings and preferences | **Blocked — device preferences implemented; account API/persistence absent** | [Outcome](outcomes/pass-08.md); MWA commits 0b9de8d, 3b63f81, 6891680, 5fa0e4a, 6beb014 |
 | 9 | 2 | Shared data and persistence | Planned | — |
 | 10 | 2 | Responsive browser experience | Planned | — |
 | 11 | 3 | Muse Space functionality | Planned | — |
@@ -109,3 +109,10 @@ Implemented the workspace/Space management browser surface in the primary gemquo
 CI evidence: API client commit passed run [51787331425](https://github.com/gemquota/mwa/actions/runs/51787331425). The first strict TypeScript run caught an unused helper; it was removed and workspace creation activation was fixed. The corrected revision passed run [51787419976](https://github.com/gemquota/mwa/actions/runs/51787419976). The latest refinement commit ec8a7a8 added nested folder paths and HTTPS-only launch links; run [51787470591](https://github.com/gemquota/mwa/actions/runs/51787470591) completed successfully.
 
 No MWA API/database, live persistence, server-side membership enforcement, remote Muse host adapter or browser/device E2E test exists. **Decision: Blocked** until those dependencies and acceptance evidence exist. See [Pass 7 outcome](outcomes/pass-07.md).
+
+
+## Pass 8 execution record
+
+Implemented the Settings navigation surface and scoped preferences in `gemquota/mwa`: device-local theme, density and reduced-motion settings; account-level notification and agent-approval preferences behind credentialed API contracts. Account writes are disabled until the server has returned current settings. Contract and security boundaries are documented in `gemquota/mwa/docs/SETTINGS-AND-PREFERENCES.md`.
+
+CI run [51805047694](https://github.com/gemquota/mwa/actions/runs/51805047694) was queued when the outcome was written; successful typecheck/build evidence is pending. No component/browser tests or deployed account preferences API, database, notification delivery or agent workflow enforcement exist. **Decision: Blocked.** See [Pass 8 outcome](outcomes/pass-08.md).
