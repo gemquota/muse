@@ -39,7 +39,7 @@ The bridge must validate the MWA session and Muse host agent authority independe
   - Agents navigation: `a03b580b8a38f29a93d9d113c2a9fd7e48413d2c`
   - CI test wiring: `e7e909f64b03cbf6b543f56f446648dc2256affd`
   - Stream terminal handling: `1959689b7ab629d479847aeb6d3aedfe67ecd803`
-- CI is running for the final code revision; record the final run result before marking build verification complete.
+- CI run [51835063187](https://github.com/gemquota/mwa/actions/runs/51835063187) passed on final code revision `1959689b7ab629d479847aeb6d3aedfe67ecd803`: Bun unit tests, TypeScript typecheck and production build all succeeded. An earlier intermediate run caught a terminal-event tracking regression; the final revision fixed it and passed.
 - No backend endpoint, authenticated host invocation, real tool event, callback, remote cancellation or physical-device test is available.
 
 ## Remaining
