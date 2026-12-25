@@ -1,34 +1,29 @@
 # Pass 6: Authentication and user management
 
 - **Phase:** 2. MWA core application
-- **Status:** Planned
-- **Estimate:** One focused development cycle
-- **Dependency:** Previous pass and its accepted outputs, unless dependency review documents safe parallel work.
+- **Status:** BLOCKED — client integration surface and identity contract committed; server auth/database not provisioned.
+- **Date:** 2026-12-25
 
 ## Objective
-Implement sign-in, sessions, renewal, logout, identity profiles and role/permission integration.
+Implement sign-in/session integration, identity profiles, workspace membership, roles and permission-aware administration without trusting browser state.
 
-## Expected outcome
-Secure browser sessions with server-side authorization, revocation and end-to-end identity propagation.
+## Delivered
+- Typed session, user, membership, role and admin-user contracts.
+- Credentialed session/admin API client.
+- Live auth status UI with unavailable, unconfigured and authenticated states.
+- Workspace member list and invitation form backed by API contracts.
+- Security contract for identity linking, session/cookie lifecycle, CSRF, CORS, tenant isolation, role/permission enforcement, audit and remote delegation.
+- No fake users or client-side role grants.
 
-## Required execution
-1. Inspect current implementation, tests and repository history before editing.
-2. Reuse working code and contracts; record evidence before proposing rewrites.
-3. Implement in the correct owning component/repository and update interface docs.
-4. Add automated tests and reproducible acceptance steps.
-5. Record migrations, security implications, host limitations and unresolved dependencies.
+## Evidence
+- [Pass 6 outcome](../outcomes/pass-06.md)
+- [Authentication and identity contract](https://github.com/gemquota/mwa/blob/main/docs/AUTH-AND-IDENTITY.md)
+- MWA commits listed in the outcome report.
 
-## Acceptance checklist
-- [ ] Objective implemented in the correct component.
-- [ ] Relevant automated tests pass.
-- [ ] End-to-end test passes where a runtime boundary is crossed.
-- [ ] Identity, permissions, provenance and audit are preserved.
-- [ ] Documentation and capability/status inventories updated.
-- [ ] Commit SHA(s), test commands and outcome evidence recorded in the ledger.
-- [ ] No unresolved critical regression remains.
+## Blockers
+- No API server, database, identity provider, mail provider or deployed secrets.
+- No actual session/login/logout/revocation or administrative API implementation.
+- No typecheck, build, browser or security tests run.
 
-## Evidence to record
-Repositories and changed paths; commit SHA(s); exact test commands/environment/results; API traces, logs, screenshots or artifacts as applicable; known gaps and follow-up decisions.
-
-## Exit status
-Use **PASS** only when acceptance criteria are supported by evidence. Use **BLOCKED** for missing external access/dependencies and **FAIL** when attempted work does not meet criteria. A timeout is ambiguous, not automatically a failure.
+## Exit criteria
+Do not mark PASS until server authentication, workspace membership and administrative authorization are implemented and end-to-end security tests pass.
