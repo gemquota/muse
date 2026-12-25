@@ -1,6 +1,6 @@
 # Pass 11 outcome: Muse Space chat foundation
 
-**Decision: BLOCKED — browser implementation committed; backend and runtime acceptance absent.**
+**Decision: BLOCKED — browser implementation and CI verified; backend and runtime acceptance absent.**
 
 ## Source findings
 
@@ -33,7 +33,7 @@ The server must derive identity from the authenticated session, authorize worksp
 - MWA styles commit: `65c596eadf868b7a9b3ac58ae2323da971ba5463`
 - MWA chat contract commit: `f109bd0135028878a6f57912128ec3fde5c136db`
 - MWA navigation integration commit: `612e6161c6423cecfa06e717318a28c945562039`
-- CI run [51833466152](https://github.com/gemquota/mwa/actions/runs/51833466152) was queued when this report was written. Its result must be checked before marking build verification complete.
+- CI run [51833466152](https://github.com/gemquota/mwa/actions/runs/51833466152) completed successfully. The `validate` job passed dependency installation, TypeScript typecheck and production build.
 - No API backend, database, authenticated API trace, browser E2E, peer host transport or physical-device test was available.
 
 ## Remaining work
