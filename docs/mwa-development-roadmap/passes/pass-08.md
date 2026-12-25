@@ -22,7 +22,7 @@ Reproduce Muse settings and add MWA preferences for layout, accessibility, notif
 1. Inspect current implementation, tests and repository history before editing. **Complete.**
 2. Reuse working code and contracts; record evidence before proposing rewrites. **Complete.**
 3. Implement in the correct owning component/repository and update interface docs. **Client implementation committed.**
-4. Add automated tests and reproducible acceptance steps. **CI typecheck/build pending; component/E2E tests unavailable.**
+4. Add automated tests and reproducible acceptance steps. **CI typecheck and production build passed; component/E2E tests unavailable.**
 5. Record migrations, security implications, host limitations and unresolved dependencies. **Documented.**
 
 ## API contract
