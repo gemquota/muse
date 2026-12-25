@@ -45,7 +45,7 @@ These are proposed/consumed client contracts, not evidence of a deployed API.
 - The API contract-only commit passed CI: [run 51787331425](https://github.com/gemquota/mwa/actions/runs/51787331425).
 - The first UI CI run failed on an unused helper under strict TypeScript: [run 51787333555](https://github.com/gemquota/mwa/actions/runs/51787333555).
 - The helper was removed and workspace creation activation corrected. The resulting commit passed CI: [run 51787419976](https://github.com/gemquota/mwa/actions/runs/51787419976).
-- A subsequent refinement added nested folder paths and HTTPS-only remote launch links. Its CI run is [51787470591](https://github.com/gemquota/mwa/actions/runs/51787470591); it was queued when this outcome was written. Do not treat that latest revision as validated until this run completes successfully.
+- A subsequent refinement added nested folder paths and HTTPS-only remote launch links. Its CI run is [51787470591](https://github.com/gemquota/mwa/actions/runs/51787470591); it completed successfully. The latest refinement is therefore typechecked and production-built by CI.
 - No component test suite, live API test, browser test, mobile-device test, persistence test or remote Muse host test is available yet.
 
 ## Remaining blockers
