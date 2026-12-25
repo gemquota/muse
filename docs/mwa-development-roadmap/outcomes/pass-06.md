@@ -39,7 +39,7 @@ Better Auth with PostgreSQL is documented as the leading self-hosted option, but
 
 ## Validation
 
-No package dependencies changed in this pass. GitHub Actions did run dependency installation and TypeScript validation. The first auth-client check failed because the Vite `ImportMeta.env` type declaration was missing (`src/auth/client.ts(3,30)`). Added `src/vite-env.d.ts` at MWA commit `dac2f4cf2c43235f6c96deaf8108e76a61772201`. The rerun for that exact commit was queued when this outcome was updated; its final result is not yet available. No successful auth-surface typecheck/build, browser test, API integration test or security test is claimed. GitHub Actions still has no observed successful CI run for the shell. Source commits are not runtime acceptance evidence.
+No package dependencies changed in this pass. GitHub Actions did run dependency installation and TypeScript validation. The first auth-client check failed because the Vite `ImportMeta.env` type declaration was missing (`src/auth/client.ts(3,30)`). Added `src/vite-env.d.ts` at MWA commit `dac2f4cf2c43235f6c96deaf8108e76a61772201`. The rerun then passed both TypeScript validation and the production build. A subsequent text-only UI correction was committed as `9ad5a31fafae20e520ca1e36ee8c9dcf298d2814`; its own CI run was queued at report time. No browser, API integration or security test is claimed. GitHub Actions still has no observed successful CI run for the shell. Source commits are not runtime acceptance evidence.
 
 ## Required to unblock
 
@@ -58,4 +58,5 @@ No package dependencies changed in this pass. GitHub Actions did run dependency 
 
 - Failed run: [51786225510](https://github.com/gemquota/mwa/actions/runs/51786225510). Dependency installation succeeded; TypeScript failed only at the missing Vite client environment type.
 - Fix: `src/vite-env.d.ts`, commit `dac2f4cf2c43235f6c96deaf8108e76a61772201`.
-- Verification run: [51786325120](https://github.com/gemquota/mwa/actions/runs/51786325120), queued at report time. Do not infer success until it completes.
+- Verification run: [51786325120](https://github.com/gemquota/mwa/actions/runs/51786325120) completed successfully. Dependency installation, typecheck and production build all passed.
+- Follow-up UI wording correction: `9ad5a31fafae20e520ca1e36ee8c9dcf298d2814`; CI run [51786401438](https://github.com/gemquota/mwa/actions/runs/51786401438) was queued at report time.
