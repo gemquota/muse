@@ -63,5 +63,6 @@ The authoritative roadmap, pass specifications, pass outcome reports and program
 - [Pass 3 outcome: Feature parity specification](outcomes/pass-03.md)
 - [Pass 4 outcome: Shared architecture foundation](outcomes/pass-04.md)
 - [Pass 5 outcome: Application shell and navigation](outcomes/pass-05.md)
+- [Pass 6 outcome: Authentication and user management](outcomes/pass-06.md)
 
 Pass specifications are plans. Outcome reports record what was actually inspected, implemented and verified. Do not mark a pass complete based on source declarations, documentation or unverified claims.
