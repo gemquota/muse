@@ -68,5 +68,6 @@ The authoritative roadmap, pass specifications, pass outcome reports and program
 - [Pass 8 outcome: Settings and preferences](outcomes/pass-08.md)
 - [Pass 9 outcome: Shared data and persistence](outcomes/pass-09.md)
 - [Pass 10 outcome: Responsive browser experience](outcomes/pass-10.md)
+- [Pass 11 outcome: Muse Space chat foundation](outcomes/pass-11.md)
 
 Pass specifications are plans. Outcome reports record what was actually inspected, implemented and verified. Do not mark a pass complete based on source declarations, documentation or unverified claims.
