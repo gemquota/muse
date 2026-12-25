@@ -45,7 +45,7 @@ The observed Space has seven content kinds: Space, Chat, Idea, Goal, Connector, 
 
 | ID | Capability | MWA target | Status |
 |---|---|---|---|
-| MWA-AGENTS | Cross-system agent registry and capability manifests | Browser-native registry backed by authenticated adapters | Planned |
+| MWA-AGENTS | Cross-system agent registry and capability manifests | Browser-native registry backed by authenticated adapters | Muse full-agent invocation/observation UI implemented; host adapter and registry absent |
 | MWA-ORCHESTRATION | Delegate and coordinate work across Muse, WW, Central and MCP | MWA control plane; owning host executes | Planned |
 | MWA-ACTIVITY | Unified event timeline and execution evidence | Append-only evidence projections | Planned |
 | MWA-ADMIN | Users, roles, policies, scopes, audit and revocation | MWA API/admin service | Planned |
@@ -61,4 +61,4 @@ For each native capability record a stable ID, entry point, behaviour, input/out
 
 ## Current target implementation
 
-MWA now includes workspace/Space management, preferences, shared-data cache foundations and a browser chat slice. Chat remains blocked on the authenticated MWA API and host delivery. See [Pass 11 outcome](outcomes/pass-11.md), [chat API contract](https://github.com/gemquota/mwa/blob/main/docs/CHAT-FUNCTIONALITY.md), and [porting contract](../PORTING-AND-COMPATIBILITY.md).
+MWA now includes workspace/Space management, preferences, shared-data cache foundations, a browser chat slice and a Muse full-agent invocation/observation UI. Chat and agent execution remain blocked on authenticated APIs and host delivery. See [Pass 11 outcome](outcomes/pass-11.md), [Pass 12 outcome](outcomes/pass-12.md), [chat API contract](https://github.com/gemquota/mwa/blob/main/docs/CHAT-FUNCTIONALITY.md), [agent invocation contract](https://github.com/gemquota/mwa/blob/main/docs/AGENT-INVOCATION.md), and [porting contract](../PORTING-AND-COMPATIBILITY.md).
