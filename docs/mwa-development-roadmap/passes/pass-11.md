@@ -1,34 +1,47 @@
-# Pass 11: Muse Space functionality
+# Pass 11: Muse Space chat foundation
 
 - **Phase:** 3. Muse functionality parity
-- **Status:** Planned
-- **Estimate:** One focused development cycle
-- **Dependency:** Previous pass and its accepted outputs, unless dependency review documents safe parallel work.
+- **Status:** Implemented in browser; blocked on backend/runtime acceptance
+- **Scope:** Main chat, all conversations, side conversations, thread history, create/send/branch browser workflows.
+- **Dependencies:** Passes 5–10 provide the shell, auth contract, workspace scope, preferences, local cache and responsive layout.
+
+## Source audit
+
+The shared Space source in `client/src/chat.tsx` and `client/src/sections.tsx` implements substantially more than a text composer: main-chat identification, local and linked chats, peer conversations, channel classification, thread trees, message history, whole-thread branching, link lifecycle and stale-link detection, queued outbound messages, two-way sync, import history, pin/archive and manual drawer ordering. The MWA target must not claim host delivery merely because a local conversation exists.
 
 ## Objective
-Reproduce Space loading, lifecycle, configuration, interaction, state and extension workflows in MWA.
 
-## Expected outcome
-Audited Space workflows work equivalently in MWA with persisted state and delegated paths where needed.
+Deliver the first browser-owned conversation workflow in `gemquota/mwa`, with explicit server contracts and no fabricated chat data or delivery state.
 
-## Required execution
-1. Inspect current implementation, tests and repository history before editing.
-2. Reuse working code and contracts; record evidence before proposing rewrites.
-3. Implement in the correct owning component/repository and update interface docs.
-4. Add automated tests and reproducible acceptance steps.
-5. Record migrations, security implications, host limitations and unresolved dependencies.
+## Implemented
+
+- Dedicated main, all-conversation and side-conversation views connected to the existing MWA navigation.
+- Server-backed conversation list and message history with loading, empty, unconfigured and error states.
+- Conversation search and selection.
+- Main/side conversation creation.
+- Message send with a client-generated unique idempotency identifier; the UI appends only after server confirmation.
+- Whole-conversation branch creation.
+- Credentialed requests using the configured MWA API base.
+- Responsive conversation/list layout and reduced-motion handling.
+- API/security expectations and known host boundaries documented in `gemquota/mwa/docs/CHAT-FUNCTIONALITY.md`.
+
+## Explicitly not implemented
+
+- MWA chat backend, database schema/migrations, auth enforcement or deployed API.
+- Streaming assistant responses, native Muse agent invocation or tool execution.
+- Peer Muse delivery, two-way host sync, channel adapters, Gang handoff, offline queue processing, imported history, chat reorder/pin/archive, or message-level branching.
+- Native Android Muse parity or real-device/browser E2E.
 
 ## Acceptance checklist
-- [ ] Objective implemented in the correct component.
-- [ ] Relevant automated tests pass.
-- [ ] End-to-end test passes where a runtime boundary is crossed.
-- [ ] Identity, permissions, provenance and audit are preserved.
-- [ ] Documentation and capability/status inventories updated.
-- [ ] Commit SHA(s), test commands and outcome evidence recorded in the ledger.
-- [ ] No unresolved critical regression remains.
 
-## Evidence to record
-Repositories and changed paths; commit SHA(s); exact test commands/environment/results; API traces, logs, screenshots or artifacts as applicable; known gaps and follow-up decisions.
+- [x] Browser-owned main/all/side conversation views implemented.
+- [x] Search, select, create, history, send and thread-branch UI paths implemented.
+- [x] Credentialed API contract and server authorization/idempotency requirements documented.
+- [x] No fabricated data or premature success state.
+- [ ] TypeScript and production CI completed successfully for final revision.
+- [ ] API backend and authenticated end-to-end acceptance.
+- [ ] Peer/host delivery and native Muse parity verified.
 
 ## Exit status
-Use **PASS** only when acceptance criteria are supported by evidence. Use **BLOCKED** for missing external access/dependencies and **FAIL** when attempted work does not meet criteria. A timeout is ambiguous, not automatically a failure.
+
+**BLOCKED** until CI and backend/runtime acceptance are evidenced. The browser feature slice is implemented, but this is not a production chat service.
