@@ -16,7 +16,7 @@
 | 8 | 2 | Settings and preferences | **Blocked — device preferences implemented; account API/persistence absent** | [Outcome](outcomes/pass-08.md); MWA commits 0b9de8d, 3b63f81, 6891680, 5fa0e4a, 6beb014 |
 | 9 | 2 | Shared data and persistence | **Blocked — canonical envelopes and IndexedDB cache; backend absent** | [Outcome](outcomes/pass-09.md); MWA commits 0299636, f7a71e2, d12e584 |
 | 10 | 2 | Responsive browser experience | **Blocked — responsive/touch/keyboard changes; device acceptance pending** | [Outcome](outcomes/pass-10.md); MWA commits 3d4a044, e24c89a, 2010acf |
-| 11 | 3 | Muse Space functionality | Planned | — |
+| 11 | 3 | Muse Space chat foundation | **Blocked — browser UI committed; API/backend and host acceptance absent** | [Outcome](outcomes/pass-11.md); MWA commits 5e528f8, 65c596e, f109bd0, 612e616; CI run 51833466152 pending at report time |
 | 12 | 3 | Native agent functionality | Planned | — |
 | 13 | 3 | Conversation management | Planned | — |
 | 14 | 3 | Knowledge and memory interfaces | Planned | — |
@@ -125,3 +125,8 @@ Added canonical shared data envelopes and a versioned IndexedDB cache/outbox in 
 ## Pass 10 execution record
 
 Added keyboard-accessible mobile navigation, skip-to-content, responsive tablet/mobile/narrow/landscape layouts, safe-area handling, coarse-pointer touch targets and reduced-motion support. CI initially caught an escaped-newline syntax error; corrected in commit `56dadd5a8ea0c39fd2bc512d00b379ce23864a38`. [Run 51805463783](https://github.com/gemquota/mwa/actions/runs/51805463783) passed dependency installation, TypeScript typecheck and production build. No real-device, desktop Chrome, screen-reader or visual contrast acceptance has been performed. **Decision: Blocked.** See [Pass 10 outcome](outcomes/pass-10.md).
+
+
+## Pass 11 execution record
+
+Audited the shared Space chat implementation and delivered the first browser-owned chat slice in `gemquota/mwa`: main/all/side conversation views, search, selection, history, create, send-after-server-confirmation and whole-thread branch UI. Added credentialed API contract documentation and explicit unavailable/error states. MWA commits: component `5e528f80fcb4e6d991af0f2b5d48dad60305ec9d`, styles `65c596eadf868b7a9b3ac58ae2323da971ba5463`, API contract `f109bd0135028878a6f57912128ec3fde5c136db`, navigation integration `612e6161c6423cecfa06e717318a28c945562039`. CI run [51833466152](https://github.com/gemquota/mwa/actions/runs/51833466152) was queued at the time of recording. No chat backend or peer/host transport exists. **Decision: Blocked.** See [Pass 11 outcome](outcomes/pass-11.md).
