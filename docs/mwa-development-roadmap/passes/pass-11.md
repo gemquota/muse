@@ -38,7 +38,7 @@ Deliver the first browser-owned conversation workflow in `gemquota/mwa`, with ex
 - [x] Search, select, create, history, send and thread-branch UI paths implemented.
 - [x] Credentialed API contract and server authorization/idempotency requirements documented.
 - [x] No fabricated data or premature success state.
-- [ ] TypeScript and production CI completed successfully for final revision.
+- [x] TypeScript and production CI completed successfully for final revision.
 - [ ] API backend and authenticated end-to-end acceptance.
 - [ ] Peer/host delivery and native Muse parity verified.
 
