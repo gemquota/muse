@@ -1,34 +1,41 @@
 # Pass 8: Settings and preferences
 
 - **Phase:** 2. MWA core application
-- **Status:** Planned
+- **Status:** Implemented in browser client; account-service acceptance blocked
 - **Estimate:** One focused development cycle
-- **Dependency:** Previous pass and its accepted outputs, unless dependency review documents safe parallel work.
+- **Dependency:** Pass 6 identity contract and Pass 7 workspace scope model.
 
 ## Objective
 Reproduce Muse settings and add MWA preferences for layout, accessibility, notifications and agents.
 
-## Expected outcome
-Validated settings persist at correct scope and apply consistently after reload and across clients.
+## Implemented scope
+- First-class Settings navigation and responsive settings surface.
+- Device-scoped theme (dark/light/system), density and reduced-motion preferences.
+- Device preferences persist in browser storage and apply immediately; they do not claim cross-device synchronization.
+- Account-scoped email/in-app notification preferences.
+- Account-scoped default agent approval requirement.
+- Credentialed account preference API contract.
+- Account save is disabled until the current values are successfully loaded, preventing a failed read from overwriting server state with defaults.
+- Explicit API error and save feedback states.
 
 ## Required execution
-1. Inspect current implementation, tests and repository history before editing.
-2. Reuse working code and contracts; record evidence before proposing rewrites.
-3. Implement in the correct owning component/repository and update interface docs.
-4. Add automated tests and reproducible acceptance steps.
-5. Record migrations, security implications, host limitations and unresolved dependencies.
+1. Inspect current implementation, tests and repository history before editing. **Complete.**
+2. Reuse working code and contracts; record evidence before proposing rewrites. **Complete.**
+3. Implement in the correct owning component/repository and update interface docs. **Client implementation committed.**
+4. Add automated tests and reproducible acceptance steps. **CI typecheck/build pending; component/E2E tests unavailable.**
+5. Record migrations, security implications, host limitations and unresolved dependencies. **Documented.**
 
-## Acceptance checklist
-- [ ] Objective implemented in the correct component.
-- [ ] Relevant automated tests pass.
-- [ ] End-to-end test passes where a runtime boundary is crossed.
-- [ ] Identity, permissions, provenance and audit are preserved.
-- [ ] Documentation and capability/status inventories updated.
-- [ ] Commit SHA(s), test commands and outcome evidence recorded in the ledger.
-- [ ] No unresolved critical regression remains.
+## API contract
+See [MWA settings and preferences contract](https://github.com/gemquota/mwa/blob/main/docs/SETTINGS-AND-PREFERENCES.md):
+- `GET /api/v1/users/me/preferences`
+- `PATCH /api/v1/users/me/preferences`
 
-## Evidence to record
-Repositories and changed paths; commit SHA(s); exact test commands/environment/results; API traces, logs, screenshots or artifacts as applicable; known gaps and follow-up decisions.
+## Security and scope constraints
+- Device appearance/accessibility settings are browser-local and are not represented as account settings.
+- Account preference identity is derived from the authenticated session.
+- Server validates fields, prevents cross-user access, applies CSRF protections and audits agent safeguard changes.
+- The agent approval preference is a workflow default, not an authorization grant or substitute for target-system policy.
+- No notification delivery or agent enforcement is claimed without backend evidence.
 
 ## Exit status
-Use **PASS** only when acceptance criteria are supported by evidence. Use **BLOCKED** for missing external access/dependencies and **FAIL** when attempted work does not meet criteria. A timeout is ambiguous, not automatically a failure.
+Use **PASS** only when account persistence, cross-device behavior, notification delivery and agent safeguard enforcement have evidence. Current status is **BLOCKED** by missing backend/API and runtime acceptance.
