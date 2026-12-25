@@ -124,4 +124,4 @@ Added canonical shared data envelopes and a versioned IndexedDB cache/outbox in 
 
 ## Pass 10 execution record
 
-Added keyboard-accessible mobile navigation, skip-to-content, responsive tablet/mobile/narrow/landscape layouts, safe-area handling, coarse-pointer touch targets and reduced-motion support. CI verification is pending; no real-device, desktop Chrome, screen-reader or visual contrast acceptance has been performed. **Decision: Blocked.** See [Pass 10 outcome](outcomes/pass-10.md).
+Added keyboard-accessible mobile navigation, skip-to-content, responsive tablet/mobile/narrow/landscape layouts, safe-area handling, coarse-pointer touch targets and reduced-motion support. CI initially caught an escaped-newline syntax error; corrected in commit `56dadd5a8ea0c39fd2bc512d00b379ce23864a38`. [Run 51805463783](https://github.com/gemquota/mwa/actions/runs/51805463783) passed dependency installation, TypeScript typecheck and production build. No real-device, desktop Chrome, screen-reader or visual contrast acceptance has been performed. **Decision: Blocked.** See [Pass 10 outcome](outcomes/pass-10.md).
