@@ -1,34 +1,29 @@
 # Pass 9: Shared data and persistence
 
 - **Phase:** 2. MWA core application
-- **Status:** Planned
-- **Estimate:** One focused development cycle
-- **Dependency:** Previous pass and its accepted outputs, unless dependency review documents safe parallel work.
+- **Status:** Blocked — client cache and canonical envelopes implemented; authoritative backend absent
+- **Dependency:** Pass 6 identity boundary and Pass 7 workspace scope model.
 
 ## Objective
-Define canonical entities, migrations, consistency rules, backup/restore and recovery for core product data.
+Define canonical entities, ownership/provenance, versioned persistence, concurrency and synchronization rules, backup/restore requirements.
 
-## Expected outcome
-Repeatable migrations, defined concurrency semantics, tested recovery and documented data ownership.
+## Implemented
+- Generic typed data envelope for all seven Muse Space content kinds plus MWA workspace/folder records.
+- Explicit owner, host, workspace, schema version, server revision, updater and provenance.
+- Versioned IndexedDB database with workspace-scoped records, outbox and snapshot metadata.
+- Transactional snapshot caching and workspace isolation check.
+- Explicit mutation queue with idempotency key and base revision; no automatic background sender or false success.
+- Architecture and PostgreSQL target contract documented.
 
 ## Required execution
-1. Inspect current implementation, tests and repository history before editing.
-2. Reuse working code and contracts; record evidence before proposing rewrites.
-3. Implement in the correct owning component/repository and update interface docs.
-4. Add automated tests and reproducible acceptance steps.
-5. Record migrations, security implications, host limitations and unresolved dependencies.
+1. Inspect existing client API/data contracts. **Complete.**
+2. Reuse existing workspace entity model; add a compatible shared envelope. **Complete.**
+3. Implement in MWA repository. **Client cache implemented.**
+4. Add automated tests and reproducible acceptance. **CI typecheck/build; IndexedDB browser tests not yet available.**
+5. Document security, migration, backup and host boundaries. **Complete as target contract.**
 
-## Acceptance checklist
-- [ ] Objective implemented in the correct component.
-- [ ] Relevant automated tests pass.
-- [ ] End-to-end test passes where a runtime boundary is crossed.
-- [ ] Identity, permissions, provenance and audit are preserved.
-- [ ] Documentation and capability/status inventories updated.
-- [ ] Commit SHA(s), test commands and outcome evidence recorded in the ledger.
-- [ ] No unresolved critical regression remains.
-
-## Evidence to record
-Repositories and changed paths; commit SHA(s); exact test commands/environment/results; API traces, logs, screenshots or artifacts as applicable; known gaps and follow-up decisions.
+## Required backend work
+PostgreSQL migrations, workspace-scoped authorization/RLS, append-only revisions/audit, idempotent mutation receipts, integration event deduplication/cursors, optimistic concurrency, encrypted backups and restore drills.
 
 ## Exit status
-Use **PASS** only when acceptance criteria are supported by evidence. Use **BLOCKED** for missing external access/dependencies and **FAIL** when attempted work does not meet criteria. A timeout is ambiguous, not automatically a failure.
+**BLOCKED** until the backend is deployed and persistence, concurrency, cross-host ownership, synchronization, backup and restore are tested. IndexedDB is a disposable per-browser cache, never the authoritative shared database.
