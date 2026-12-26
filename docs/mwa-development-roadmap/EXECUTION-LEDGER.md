@@ -18,10 +18,10 @@
 | 10 | 2 | Responsive browser experience | **Blocked — responsive/touch/keyboard changes; device acceptance pending** | [Outcome](outcomes/pass-10.md); MWA commits 3d4a044, e24c89a, 2010acf |
 | 11 | 3 | Muse Space chat foundation | **Blocked — browser UI committed; API/backend and host acceptance absent** | [Outcome](outcomes/pass-11.md); MWA commits 5e528f8, 65c596e, f109bd0, 612e616; CI run 51833466152 pending at report time |
 | 12 | 3 | Native Muse agent invocation | **Blocked — browser invocation UI committed; host API/adapter absent** | [Outcome](outcomes/pass-12.md); MWA commits 989397e, 79d7c54, be87aee, 89f9407, 3c06cda, a03b580; final CI pending |
-| 13 | 3 | Conversation management | Planned | — |
-| 14 | 3 | Knowledge and memory interfaces | Planned | — |
-| 15 | 3 | Files and resources | Planned | — |
-| 16 | 3 | Tools and extensions | Planned | — |
+| 13 | 3 | Conversation management | **Blocked — browser lifecycle controls committed; API/E2E absent** | [Outcome](outcomes/pass-13.md); MWA `b7e510c`, `201d142`, `ce8802b` |
+| 14 | 3 | Knowledge and memory interfaces | **Blocked — provenance UI/contract committed; providers absent** | [Outcome](outcomes/pass-14.md); MWA `5192d35`, `e283570`, `596b9ca`, `74d8ec8` |
+| 15 | 3 | Files and resources | **Blocked — browser upload/preview contract committed; storage absent** | [Outcome](outcomes/pass-15.md); MWA `5192d35`, `e283570`, `596b9ca` |
+| 16 | 3 | Tools and extensions | **Blocked — catalogue/operation UI committed; registry/executor absent** | [Outcome](outcomes/pass-16.md); MWA `5192d35`, `e283570`, `596b9ca`, `bc9087d` |
 | 17 | 3 | Native settings and auxiliary features | Planned | — |
 | 18 | 3 | Feature parity verification | Planned | — |
 | 19 | 4 | MWA Space integration architecture | Planned | — |
@@ -135,3 +135,8 @@ Audited the shared Space chat implementation and delivered the first browser-own
 ## Pass 12 execution record
 
 Audited `startChatAbout` in shared Space `server/src/actions.ts`: authority-gated, context-seeded chat creation, pending assistant/work record, full-agent host dispatch and `appendAgentReply` callback. Added MWA full-agent invocation UI, optional chat context, invocation identity, SSE status/tool/output observation, cancellation request, protocol tests and host authorization/API contract. MWA commits: protocol `989397e4ea45c66cf135607160dbc9a6d927b218`, UI `79d7c54b82b4e8a5cd4e1571bedf90d6d572cb7f`, tests `89f94075fc260b9df1fd690b109a9d91550005b4`, docs `3c06cdaa7d7c5715c7df7a2e739ada8033a8e4b3`, navigation `a03b580b8a38f29a93d9d113c2a9fd7e48413d2c`, stream fix `1959689b7ab629d479847aeb6d3aedfe67ecd803`. CI run [51835063187](https://github.com/gemquota/mwa/actions/runs/51835063187) passed final Bun unit tests, TypeScript typecheck and production build. No deployed MWA API or Muse host adapter exists. **Decision: Blocked.** See [Pass 12 outcome](outcomes/pass-12.md).
+
+
+## Passes 13–16 execution record
+
+Implemented conversation lifecycle controls, provenance-oriented knowledge search and memory-policy display, file upload/catalogue/preview workflows, and a separate tools/extensions catalogue with explicit operation confirmation. MWA UI/API contracts are committed in `gemquota/mwa`; all remote APIs remain unimplemented. Pass 13's initial CI run exposed two unused imports, corrected in `ce8802b`. Final integrated CI evidence is recorded in the latest MWA workflow run. See [Pass 13](outcomes/pass-13.md), [Pass 14](outcomes/pass-14.md), [Pass 15](outcomes/pass-15.md), and [Pass 16](outcomes/pass-16.md).
