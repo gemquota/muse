@@ -1,7 +1,7 @@
 # Pass 17: Native settings and auxiliary features
 
 - **Phase:** 3. Muse functionality parity
-- **Status:** Planned
+- **Status:** Blocked — browser/contract work committed; external service or native/device acceptance outstanding
 - **Estimate:** One focused development cycle
 - **Dependency:** Previous pass and its accepted outputs, unless dependency review documents safe parallel work.
 
@@ -32,3 +32,8 @@ Repositories and changed paths; commit SHA(s); exact test commands/environment/r
 
 ## Exit status
 Use **PASS** only when acceptance criteria are supported by evidence. Use **BLOCKED** for missing external access/dependencies and **FAIL** when attempted work does not meet criteria. A timeout is ambiguous, not automatically a failure.
+
+
+## Execution outcome
+
+See [Pass 17 outcome](../outcomes/pass-17.md) for delivered work, commit evidence and remaining blockers.
