@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gemquota.github.io/mwa/schemas/mwa-host-protocol-v1.json",
+  "title": "MWA Host Descriptor v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["protocol", "hostId", "kind", "displayName", "baseUrl", "version", "observedAt", "capabilities"],
+  "properties": {
+    "protocol": { "const": "mwa-host/1" },
+    "hostId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "kind": { "enum": ["muse-space", "ww", "central"] },
+    "displayName": { "type": "string", "minLength": 1, "maxLength": 160 },
+    "baseUrl": { "type": "string", "format": "uri", "pattern": "^https://" },
+    "version": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "observedAt": { "type": "string", "format": "date-time" },
+    "capabilities": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "version", "description", "risk", "scopes"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "version": { "type": "string" },
+          "description": { "type": "string", "maxLength": 1000 },
+          "risk": { "enum": ["read", "write", "privileged"] },
+          "scopes": { "type": "array", "items": { "type": "string" } },
+          "inputSchemaUri": { "type": "string", "format": "uri" }
+        }
+      }
+    }
+  }
+}
