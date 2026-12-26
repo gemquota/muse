@@ -13,8 +13,8 @@ Status meanings: **Source observed** means present in Space source; **Port plann
 | SPACE-HOME | Home/workspace overview | `client/src/sections.tsx` HomeSection | Browser-native | Shell overview implemented; real data not connected |
 | NAV-SECTION | Main navigation and drawer | `App.tsx`, `drawer.tsx` | Browser-native | Basic MWA shell implemented; parity details pending |
 | CHAT-MAIN | Main conversation | `chat.tsx`, actions | Browser-native + agent adapter | Browser UI implemented; API backend absent |
-| CHAT-THREADS | Thread list/history | `chat.tsx`, actions/schema | Browser-native | List/history UI implemented; API backend absent |
-| CHAT-BRANCH | Whole-thread and message branching | `chat.tsx`, actions | Browser-native/shared contract | Whole-thread branch UI implemented; message-level branch pending |
+| CHAT-THREADS | Thread list/history | `chat.tsx`, actions/schema | Browser-native | List/history, pin/archive/delete and archived filter UI implemented; API backend absent |
+| CHAT-BRANCH | Whole-thread and message branching | `chat.tsx`, actions | Browser-native/shared contract | Whole-thread and message-level branch UI implemented; API backend absent |
 | CHAT-PEER | Peer Muse conversations and two-way sync | `chat.tsx`, peer/sync actions | Shared contract + delegated delivery | Not implemented; host/network adapter required |
 | CHAT-CHANNELS | Channel chat | `sections.tsx`, chat classification | Browser-native + sync adapter | Not implemented; channel adapter required |
 | CHAT-MAIN-HANDOFF | Ask Gang to publish instruction to real Muse main chat | `handoffToMainChat`, report callback | Host-delegated | Requires Muse host agent and callback identity validation |
@@ -23,9 +23,9 @@ Status meanings: **Source observed** means present in Space source; **Port plann
 | CONTENT-GOALS | Goals and milestones | `KindSection`, milestone actions | Browser-native | Port planned |
 | CONTENT-FEED | Feed topics/items, save, dismiss, refresh | `FeedSection`, feed actions | Browser-native + research provider | UI port planned; refresh provider required |
 | CONTENT-LIBRARY | Library catalogue and inventory sync | `KindSection`, sync actions | Browser-native + source sync | Port planned |
-| CONNECTOR-CATALOG | Connector catalogue and status | `catalog.ts`, sync actions | Browser-native + adapters | Port planned; catalogue sync required |
+| CONNECTOR-CATALOG | Connector catalogue and status | `catalog.ts`, sync actions | Browser-native + adapters | Still pending; tools/extensions catalogue is a separate MWA surface and does not imply connector parity |
 | CONNECTOR-OPS | Propose/approve/reject/claim/execute/verify | `connector-operations.ts`, actions | Shared contract + host/provider adapter | Framework only; provider adapters absent |
-| FILES-SNAPSHOT | Agent-pushed file tree snapshot | `files.tsx`, file actions | Browser-native snapshot viewer | Port planned; not a live filesystem |
+| FILES-SNAPSHOT | Agent-pushed file tree snapshot | `files.tsx`, file actions | Browser-native snapshot viewer | Separate API-backed file catalogue/upload/preview UI implemented; storage and host snapshot bridge absent |
 | FILES-PREVIEW | Explicit text preview callback | file actions/callback | Host-delegated | Requires source-side preview provider |
 | ORGANISATION | Nested folders, breadcrumbs, bulk filing, global search | `tree.tsx`, folder actions | Browser-native | Port planned |
 | LAYOUT-TILES | Grid/list, reorder, resize, pin, archive, tile appearance | `tiles.tsx`, layout actions | Browser-native | Port planned |
@@ -49,7 +49,7 @@ The observed Space has seven content kinds: Space, Chat, Idea, Goal, Connector, 
 | MWA-ORCHESTRATION | Delegate and coordinate work across Muse, WW, Central and MCP | MWA control plane; owning host executes | Planned |
 | MWA-ACTIVITY | Unified event timeline and execution evidence | Append-only evidence projections | Planned |
 | MWA-ADMIN | Users, roles, policies, scopes, audit and revocation | MWA API/admin service | Planned |
-| MWA-MCP | MCP server/connector discovery and management | Adapter registry with explicit authorization | Planned |
+| MWA-MCP | MCP server/connector discovery and management | Adapter registry with explicit authorization | Tools/extensions discovery and operation-confirmation UI implemented; MCP registry/adapters absent |
 | MWA-AUTOMATION | Scheduled and conditional workflows | Scheduler + durable execution records | Planned |
 | MWA-KNOWLEDGE | Cross-source search and knowledge graph/index | Permission-filtered retrieval with source provenance | Planned |
 
