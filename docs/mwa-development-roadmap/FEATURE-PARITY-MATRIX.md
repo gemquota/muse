@@ -35,7 +35,7 @@ Status meanings: **Source observed** means present in Space source; **Port plann
 | WORK-VERIFY | Independent evidence-based completion | work schema/actions | Shared contract | Must preserve; no self-certifying executor |
 | INTEGRATION-EVENTS | Durable inbox/outbox, lease, retry, dedupe | `INTEGRATION-RUNTIME.md`, schema/actions | Shared contract + transport | Framework only until transport deployed |
 | INVENTORY-SYNC | Sync spaces/chats/goals/connectors/Library | sync actions | Host-delegated | Requires authenticated Muse agent callback |
-| SETTINGS-SYNC | Data controls, inventory/file/feed refresh | SettingsSection/actions | Browser-native + delegated refresh | Port planned |
+| SETTINGS-SYNC | Data controls, inventory/file/feed refresh | SettingsSection/actions | Browser-native + delegated refresh | Pass 8 device settings implemented; Pass 17 Help/onboarding/notification inbox added; native parity and delivery backend unavailable |
 
 ## Unified Space data model
 
@@ -51,7 +51,18 @@ The observed Space has seven content kinds: Space, Chat, Idea, Goal, Connector, 
 | MWA-ADMIN | Users, roles, policies, scopes, audit and revocation | MWA API/admin service | Planned |
 | MWA-MCP | MCP server/connector discovery and management | Adapter registry with explicit authorization | Tools/extensions discovery and operation-confirmation UI implemented; MCP registry/adapters absent |
 | MWA-AUTOMATION | Scheduled and conditional workflows | Scheduler + durable execution records | Planned |
-| MWA-KNOWLEDGE | Cross-source search and knowledge graph/index | Permission-filtered retrieval with source provenance | Planned |
+| MWA-KNOWLEDGE | Cross-source search and knowledge graph/index | Permission-filtered retrieval with source provenance | Knowledge search/memory policy client UI and provenance display implemented; index/provider absent |
+
+## Integration and auxiliary surfaces
+
+| ID | Capability | MWA target | Current status |
+|---|---|---|---|
+| MWA-NOTIFICATIONS | Server inbox, read state and delivery | Authenticated notification API | Inbox and mark-read client implemented; delivery/backend absent |
+| MWA-HELP | Help and onboarding | Documentation links and local checklist | Implemented; checklist is device-local and not an attestation |
+| MWA-HOST-PROTOCOL | Versioned host discovery/delegation | `mwa-host/1` descriptors, scopes, receipts and evidence states | Client types/validators/tests and shared Space schema committed; transport/host adapter absent |
+| MUSE-TO-MWA | Secure launch and context handoff | PKCE + one-time nonce + explicit context consent | Contract only; native Muse and MWA identity service unavailable |
+| MWA-TO-MUSE | Discover/invoke Muse capabilities | Authenticated host registry and operation transport | Registry UI and API contract; Muse adapter absent |
+| WW-INTEGRATION | WW health/runtime/Gemini review | Authenticated `X-API-Key` local API | Health/runtime and model-only review UI implemented; full tools/RAB bridge absent |
 
 ## Native Muse audit still required
 
@@ -61,4 +72,4 @@ For each native capability record a stable ID, entry point, behaviour, input/out
 
 ## Current target implementation
 
-MWA now includes workspace/Space management, preferences, shared-data cache foundations, a browser chat slice and a Muse full-agent invocation/observation UI. Chat and agent execution remain blocked on authenticated APIs and host delivery. See [Pass 11 outcome](outcomes/pass-11.md), [Pass 12 outcome](outcomes/pass-12.md), [chat API contract](https://github.com/gemquota/mwa/blob/main/docs/CHAT-FUNCTIONALITY.md), [agent invocation contract](https://github.com/gemquota/mwa/blob/main/docs/AGENT-INVOCATION.md), and [porting contract](../PORTING-AND-COMPATIBILITY.md).
+MWA includes workspace/Space management, preferences, shared-data cache foundations, chat and agent invocation surfaces, knowledge/files/tools workspaces, Help/Notifications, host registry and a WW health/runtime/Gemini-review client. These are browser clients and contracts, not proof of deployed services. See Pass 11–22 outcomes and the [parity acceptance plan](https://github.com/gemquota/mwa/blob/main/docs/PARITY-ACCEPTANCE-PLAN.md).
