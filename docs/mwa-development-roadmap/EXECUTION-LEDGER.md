@@ -22,12 +22,12 @@
 | 14 | 3 | Knowledge and memory interfaces | **Blocked — provenance UI/contract committed; providers absent** | [Outcome](outcomes/pass-14.md); MWA `5192d35`, `e283570`, `596b9ca`, `74d8ec8` |
 | 15 | 3 | Files and resources | **Blocked — browser upload/preview contract committed; storage absent** | [Outcome](outcomes/pass-15.md); MWA `5192d35`, `e283570`, `596b9ca` |
 | 16 | 3 | Tools and extensions | **Blocked — catalogue/operation UI committed; registry/executor absent** | [Outcome](outcomes/pass-16.md); MWA `5192d35`, `e283570`, `596b9ca`, `bc9087d` |
-| 17 | 3 | Native settings and auxiliary features | Planned | — |
-| 18 | 3 | Feature parity verification | Planned | — |
-| 19 | 4 | MWA Space integration architecture | Planned | — |
-| 20 | 4 | Muse-to-MWA access | Planned | — |
-| 21 | 4 | MWA-to-Muse access | Planned | — |
-| 22 | 4 | WW-to-Muse integration | Planned | — |
+| 17 | 3 | Native settings and auxiliary features | **Blocked — help/onboarding/notification UI committed; native/backend acceptance absent** | [Outcome](outcomes/pass-17.md); MWA `ed80b63`, `d058f98`, `a08668a` |
+| 18 | 3 | Feature parity verification | **Blocked — source matrix reviewed; native and backend E2E unavailable** | [Outcome](outcomes/pass-18.md); MWA acceptance plan `PARITY-ACCEPTANCE-PLAN.md` |
+| 19 | 4 | MWA Space integration architecture | **Blocked — protocol v1 types/schema/tests committed; host adapter absent** | [Outcome](outcomes/pass-19.md); MWA `2441c4a`, `6ff211b`, Muse `5cf5cabe`, `d6ccd1f` |
+| 20 | 4 | Muse-to-MWA access | **Blocked — PKCE/context handoff contract; native app and MWA auth backend unavailable** | [Outcome](outcomes/pass-20.md); MWA `MUSE-TO-MWA-ACCESS.md` |
+| 21 | 4 | MWA-to-Muse access | **Blocked — host registry UI/protocol contract committed; Muse adapter absent** | [Outcome](outcomes/pass-21.md); MWA `87f07f0`, `7968b12`, `b340f39` |
+| 22 | 4 | WW-to-Muse integration | **Blocked — authenticated WW health/runtime and model-only Gemini review client; full tool/RAB bridge absent** | [Outcome](outcomes/pass-22.md); MWA `87f07f0`, `7968b12`, `b340f39` |
 | 23 | 4 | Central-to-Muse integration | Planned | — |
 | 24 | 4 | Reciprocal access verification | Planned | — |
 | 25 | 5 | Agent registry | Planned | — |
@@ -142,3 +142,10 @@ Audited `startChatAbout` in shared Space `server/src/actions.ts`: authority-gate
 Implemented conversation lifecycle controls, provenance-oriented knowledge search and memory-policy display, file upload/catalogue/preview workflows, and a separate tools/extensions catalogue with explicit operation confirmation. MWA UI/API contracts are committed in `gemquota/mwa`; all remote APIs remain unimplemented. Pass 13's initial CI run exposed two unused imports, corrected in `ce8802b`. Final integrated CI evidence is recorded in the latest MWA workflow run. See [Pass 13](outcomes/pass-13.md), [Pass 14](outcomes/pass-14.md), [Pass 15](outcomes/pass-15.md), and [Pass 16](outcomes/pass-16.md).
 
 Final integrated MWA validation for Passes 13–16: revision `87446f3c226f639122b38add29f068b7067597c7`; [GitHub Actions run 51986560401](https://github.com/gemquota/mwa/actions/runs/51986560401) passed dependency installation, 5 existing unit tests, TypeScript typecheck and production build. This is browser build evidence only; remote API/backend and device E2E acceptance remain outstanding.
+
+
+## Passes 17–22 execution record
+
+Pass 17 added Help & Documentation, a browser-local onboarding checklist and a server-backed notifications inbox. Pass 18 reviewed the parity matrix and added a manual acceptance/security plan; native Android and backend E2E remain unavailable. Pass 19 defined `mwa-host/1` with typed descriptors, capability scopes, delegation envelopes, idempotency and evidence states; validators have five tests. Pass 20 documented PKCE-based Muse-to-MWA launch/context handoff, but native source and MWA auth service are unavailable. Pass 21 added MWA host registry UI and Muse adapter contracts. Pass 22 added direct WW API health/runtime checks and model-only Gemini Web review. It deliberately does not expose WW's local tool loop or RAB.
+
+All six outcomes remain **Blocked** pending the external services and device acceptance listed in their outcome reports. See [17](outcomes/pass-17.md), [18](outcomes/pass-18.md), [19](outcomes/pass-19.md), [20](outcomes/pass-20.md), [21](outcomes/pass-21.md), [22](outcomes/pass-22.md).
