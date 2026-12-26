@@ -21,3 +21,7 @@ CI on the initial feature commit exposed two unused imports. They were removed i
 
 ## Exit
 BLOCKED pending deployed API, server authorization/audit, and browser end-to-end acceptance.
+
+## Integrated CI evidence
+
+Final integrated MWA revision `87446f3c226f639122b38add29f068b7067597c7` passed GitHub Actions run [51986560401](https://github.com/gemquota/mwa/actions/runs/51986560401): dependency install, existing unit tests (5 passed), TypeScript typecheck and production build. This validates the browser code build, not the unavailable backend or runtime integrations.
