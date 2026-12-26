@@ -13,3 +13,7 @@ No native app entry point, Android intent, deep link or embedded browser integra
 
 ## Exit
 BLOCKED pending native integration, MWA auth/handoff service and security E2E tests.
+
+## Integrated CI evidence
+
+Final integrated MWA revision `cbb8f10730426385dfca05616d93aef6b48d595b` passed [GitHub Actions run 52009843385](https://github.com/gemquota/mwa/actions/runs/52009843385): dependency installation, all 10 unit tests across two files, TypeScript typecheck and production build. This validates the browser/client code only. It does not validate native Muse, deployed MWA APIs, remote host adapters or WW device connectivity.
