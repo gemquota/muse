@@ -140,3 +140,5 @@ Audited `startChatAbout` in shared Space `server/src/actions.ts`: authority-gate
 ## Passes 13–16 execution record
 
 Implemented conversation lifecycle controls, provenance-oriented knowledge search and memory-policy display, file upload/catalogue/preview workflows, and a separate tools/extensions catalogue with explicit operation confirmation. MWA UI/API contracts are committed in `gemquota/mwa`; all remote APIs remain unimplemented. Pass 13's initial CI run exposed two unused imports, corrected in `ce8802b`. Final integrated CI evidence is recorded in the latest MWA workflow run. See [Pass 13](outcomes/pass-13.md), [Pass 14](outcomes/pass-14.md), [Pass 15](outcomes/pass-15.md), and [Pass 16](outcomes/pass-16.md).
+
+Final integrated MWA validation for Passes 13–16: revision `87446f3c226f639122b38add29f068b7067597c7`; [GitHub Actions run 51986560401](https://github.com/gemquota/mwa/actions/runs/51986560401) passed dependency installation, 5 existing unit tests, TypeScript typecheck and production build. This is browser build evidence only; remote API/backend and device E2E acceptance remain outstanding.
