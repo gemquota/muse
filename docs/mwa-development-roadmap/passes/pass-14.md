@@ -1,7 +1,7 @@
 # Pass 14: Knowledge and memory interfaces
 
 - **Phase:** 3. Muse functionality parity
-- **Status:** Planned
+- **Status:** Blocked — browser implementation and contract committed; backend/runtime acceptance outstanding
 - **Estimate:** One focused development cycle
 - **Dependency:** Previous pass and its accepted outputs, unless dependency review documents safe parallel work.
 
