@@ -20,3 +20,7 @@
 
 ## Exit
 BLOCKED pending storage provider, security controls and upload/download/preview E2E tests.
+
+## Integrated CI evidence
+
+Final integrated MWA revision `87446f3c226f639122b38add29f068b7067597c7` passed GitHub Actions run [51986560401](https://github.com/gemquota/mwa/actions/runs/51986560401): dependency install, existing unit tests (5 passed), TypeScript typecheck and production build. This validates the browser code build, not the unavailable backend or runtime integrations.
