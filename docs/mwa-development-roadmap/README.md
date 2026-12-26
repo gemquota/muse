@@ -74,5 +74,11 @@ The authoritative roadmap, pass specifications, pass outcome reports and program
 - [Pass 14 outcome: Knowledge and memory interfaces](outcomes/pass-14.md)
 - [Pass 15 outcome: Files and resources](outcomes/pass-15.md)
 - [Pass 16 outcome: Tools and extensions](outcomes/pass-16.md)
+- [Pass 17 outcome: Native settings and auxiliary features](outcomes/pass-17.md)
+- [Pass 18 outcome: Feature parity verification](outcomes/pass-18.md)
+- [Pass 19 outcome: MWA Space integration architecture](outcomes/pass-19.md)
+- [Pass 20 outcome: Muse-to-MWA access](outcomes/pass-20.md)
+- [Pass 21 outcome: MWA-to-Muse access](outcomes/pass-21.md)
+- [Pass 22 outcome: WW-to-Muse integration](outcomes/pass-22.md)
 
 Pass specifications are plans. Outcome reports record what was actually inspected, implemented and verified. Do not mark a pass complete based on source declarations, documentation or unverified claims.
