@@ -40,10 +40,10 @@
 | 32 | 6 | Gemini integration | **Blocked — WW authenticated Gemini Web client/metering view; live session/quota acceptance absent** | [Outcome](outcomes/pass-32.md); MWA `fab70e1`, `22e2dbd` |
 | 33 | 6 | Central integration | **Blocked — canonical Central mapping documented; authenticated receiver/context exchange absent** | [Outcome](outcomes/pass-33.md); MWA `2897c63` |
 | 34 | 6 | Bidirectional events and synchronization | **Blocked — event envelope/dedupe/cursor rules; durable cross-host sync service absent** | [Outcome](outcomes/pass-34.md); MWA `91fbbcf`, `1104c0a`, `2897c63` |
-| 35 | 6 | Integration resilience | Planned | — |
-| 36 | 7 | MCP ecosystem management | Planned | — |
-| 37 | 7 | Automation and scheduling | Planned | — |
-| 38 | 7 | Advanced project management | Planned | — |
+| 35 | 6 | Integration resilience | **Blocked — client retry/circuit/dead-letter/replay primitives; durable transport and credential vault absent** | [Outcome](outcomes/pass-35.md); MWA `f4f5f03`, `ae26f9e` |
+| 36 | 7 | MCP ecosystem management | **Blocked — normalized registry and local draft UI; MCP transport/discovery/auth vault absent** | [Outcome](outcomes/pass-36.md); MWA `cb33333`, `c93bc3f`, `db89158` |
+| 37 | 7 | Automation and scheduling | **Blocked — trigger/condition/retry model and paused drafts; durable scheduler/worker absent** | [Outcome](outcomes/pass-37.md); MWA `1cdef23`, `bb1f052`, `e039007` |
+| 38 | 7 | Advanced project management | **Blocked — project graph/evidence progress model and local drafts; persistence/agent dispatch absent** | [Outcome](outcomes/pass-38.md); MWA `2ba7405`, `fa27fea`, `2865cc0` |
 | 39 | 7 | Unified knowledge environment | Planned | — |
 | 40 | 7 | Advanced administration | Planned | — |
 | 41 | 8 | Full-system validation | Planned | — |
@@ -169,3 +169,10 @@ Added execution trace validation and browser-side WW operation observations; a m
 ## Integrated CI evidence for Passes 29–34
 
 Final MWA revision `a80a5db98351d49b3a0bf86aa18a4b3789d04c36`; [run 52092649416](https://github.com/gemquota/mwa/actions/runs/52092649416) passed dependency installation, 25 tests across five files, TypeScript typecheck and production build. WW runtime/test revision `b9e25ff739d36a95a0922416fed17f03b1a3f221`; [Core CI run 52092235270](https://github.com/gemquota/ww/actions/runs/52092235270) passed Python unit/shared-runtime tests, local API/workspace/process acceptance, cookie extraction and transport checks. [Code Quality run 52092235292](https://github.com/gemquota/ww/actions/runs/52092235292) passed lint and compile checks. Physical Moto g57 integration, live Gemini session, Central runtime and cross-host sync acceptance remain outstanding.
+
+
+## Passes 35–38 execution record
+
+Added integration resilience primitives (bounded retry/backoff, circuit-breaker transitions, dead-letter validation, credential-version/revocation checks and replay suppression); a normalized MCP server registry with tool/resource/prompt catalogues and owner/workspace gates; automation trigger, condition, retry, pause and idempotency contracts; and project/milestone/deliverable/task dependency models with evidence-derived progress. Added MWA management surfaces for MCP drafts, paused automation drafts and local project drafts. These are browser-side contracts and local drafts, not durable services. Outcomes: [35](outcomes/pass-35.md), [36](outcomes/pass-36.md), [37](outcomes/pass-37.md), [38](outcomes/pass-38.md).
+
+MWA source revision: `2865cc0eeaae695af21301a49e89b6aaf9c4a8be`. CI run [52104196071](https://github.com/gemquota/mwa/actions/runs/52104196071) was queued at ledger update time; earlier commits in the same implementation sequence had successful CI runs [52104104949](https://github.com/gemquota/mwa/actions/runs/52104104949) and [52104101010](https://github.com/gemquota/mwa/actions/runs/52104101010). Final revision CI must be confirmed before marking source validation passed. Live MCP discovery, scheduler execution, persistence, credential vaulting and host/device acceptance remain outstanding.
