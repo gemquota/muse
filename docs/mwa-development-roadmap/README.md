@@ -80,5 +80,11 @@ The authoritative roadmap, pass specifications, pass outcome reports and program
 - [Pass 20 outcome: Muse-to-MWA access](outcomes/pass-20.md)
 - [Pass 21 outcome: MWA-to-Muse access](outcomes/pass-21.md)
 - [Pass 22 outcome: WW-to-Muse integration](outcomes/pass-22.md)
+- [Pass 23 outcome: Central-to-Muse integration](outcomes/pass-23.md)
+- [Pass 24 outcome: Reciprocal access verification](outcomes/pass-24.md)
+- [Pass 25 outcome: Agent registry](outcomes/pass-25.md)
+- [Pass 26 outcome: Agent communication](outcomes/pass-26.md)
+- [Pass 27 outcome: Delegation engine](outcomes/pass-27.md)
+- [Pass 28 outcome: Task and workflow management](outcomes/pass-28.md)
 
 Pass specifications are plans. Outcome reports record what was actually inspected, implemented and verified. Do not mark a pass complete based on source declarations, documentation or unverified claims.
