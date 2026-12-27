@@ -1,7 +1,7 @@
 # Pass 31: WW full-capability integration
 
 - **Phase:** 6. WW, Gemini and Central production integration
-- **Status:** Planned
+- **Status:** Blocked — WW remote capability discovery and read-only tools implemented; privileged/RAB relay and device acceptance unavailable.
 - **Estimate:** One focused development cycle
 - **Dependency:** Previous pass and its accepted outputs, unless dependency review documents safe parallel work.
 
@@ -32,3 +32,6 @@ Repositories and changed paths; commit SHA(s); exact test commands/environment/r
 
 ## Exit status
 Use **PASS** only when acceptance criteria are supported by evidence. Use **BLOCKED** for missing external access/dependencies and **FAIL** when attempted work does not meet criteria. A timeout is ambiguous, not automatically a failure.
+
+
+Outcome: [Pass 31 report](../outcomes/pass-31.md).
