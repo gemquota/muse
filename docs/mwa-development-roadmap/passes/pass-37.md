@@ -1,7 +1,7 @@
 # Pass 37: Automation and scheduling
 
 - **Phase:** 7. Major MWA extensions
-- **Status:** Planned
+- **Status:** Blocked — browser/client implementation and CI evidence recorded; live service acceptance remains outstanding
 - **Estimate:** One focused development cycle
 - **Dependency:** Previous pass and its accepted outputs, unless dependency review documents safe parallel work.
 
