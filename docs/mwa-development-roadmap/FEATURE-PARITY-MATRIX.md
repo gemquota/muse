@@ -82,3 +82,8 @@ The MWA shell now exposes Central bridge and orchestration workspaces. Agent man
 ## Pass 29–34 implementation update
 
 MWA now validates execution trace events with deduplication, sequence-gap recovery and separate verification events; plans multi-agent dependency waves; discovers WW's actual remote capability allowlist; routes Gemini through WW's authenticated browser session; documents Central's canonical message/thread/work/review/event mapping; and validates event-sync envelopes, receipts, origin loops and contiguous cursors. These remain client/protocol implementations. No authenticated Central receiver, durable cross-host event service, privileged WW HTTP approval relay or physical-device E2E has been verified. See the six outcome reports under `outcomes/pass-29.md` through `pass-34.md`.
+
+
+## Pass 35–38 implementation update
+
+MWA now includes source-level resilience policies (retry/backoff, circuit-breaker state, dead-letter validation, replay guards and credential-version checks); a normalized MCP registry and tool/resource/prompt catalogue contract; event/schedule automation definitions with conditions, idempotency, retry and pause semantics; and project/task/milestone/deliverable models with dependency validation and evidence-derived progress. Connectors, Work and Projects navigation expose local draft workspaces. These additions do not imply MCP transport, credential vaulting, durable scheduling, shared project persistence or agent dispatch. See [Pass 35](outcomes/pass-35.md), [36](outcomes/pass-36.md), [37](outcomes/pass-37.md) and [38](outcomes/pass-38.md).
