@@ -13,7 +13,7 @@
 - WW runtime capability discovery: `d91d47b4daaab3e8ec474dfeed251dd92282be7e`
 - WW tests: `b9e25ff739d36a95a0922416fed17f03b1a3f221`
 - WW README: `21309ebbb9e340f55573e936703b929537514498`
-- MWA WW panel: `fab70e16167feebff49a471d0200bd480d09466b`
+- MWA WW panel: `fab70e16167feebff49a471d0200bd480d09466b`; runtime feature-gated tool control: `a80a5db98351d49b3a0bf86aa18a4b3789d04c36`
 - MWA integration contract: `22e2dbdf36ce934ab0589efc0ed4814fe774d28b`
 
 ## Limits
