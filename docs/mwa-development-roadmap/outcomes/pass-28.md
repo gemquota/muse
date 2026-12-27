@@ -19,3 +19,7 @@ No workflow database, scheduler, dependency graph service, worker, checkpoint st
 
 ## Exit
 BLOCKED pending durable workflow persistence, dependency validation, scheduled execution, interruption/restart recovery and duplicate-dispatch tests.
+
+## Integrated CI evidence
+
+Final MWA revision `2ee8257840548e3ee98e2f1bc1632b20526e701f` passed [GitHub Actions run 52037969489](https://github.com/gemquota/mwa/actions/runs/52037969489): Bun dependency installation, all 15 unit tests across three files, TypeScript typecheck and Vite production build. This validates browser/client code and protocol rules only. It does not validate a deployed MWA API, Central/Muse/WW runtime, reciprocal authorization, durable delivery, dispatch or scheduling.
