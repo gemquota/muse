@@ -23,4 +23,4 @@ BLOCKED pending authenticated Central host adapter and a real correlated operati
 
 ## Integrated CI evidence
 
-Final MWA revision `2ee8257840548e3ee98e2f1bc1632b20526e701f` passed [GitHub Actions run 52037969489](https://github.com/gemquota/mwa/actions/runs/52037969489): Bun dependency installation, all 15 unit tests across three files, TypeScript typecheck and Vite production build. This validates browser/client code and protocol rules only. It does not validate a deployed MWA API, Central/Muse/WW runtime, reciprocal authorization, durable delivery, dispatch or scheduling.
+Final MWA revision `27b829cf469899720523a7ebbb1fe9d9dbbae6de` passed [GitHub Actions run 52038066085](https://github.com/gemquota/mwa/actions/runs/52038066085): Bun dependency installation, all 15 unit tests across three files, TypeScript typecheck and Vite production build. This validates browser/client code and protocol rules only. It does not validate a deployed MWA API, Central/Muse/WW runtime, reciprocal authorization, durable delivery, dispatch or scheduling.
