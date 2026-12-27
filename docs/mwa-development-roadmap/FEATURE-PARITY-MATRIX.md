@@ -46,8 +46,8 @@ The observed Space has seven content kinds: Space, Chat, Idea, Goal, Connector, 
 | ID | Capability | MWA target | Status |
 |---|---|---|---|
 | MWA-AGENTS | Cross-system agent registry and capability manifests | Browser-native registry backed by authenticated adapters | Typed registry, host manifest refresh request and expiry validation UI implemented; authenticated registration/lease service absent |
-| MWA-ORCHESTRATION | Delegate and coordinate work across Muse, WW, Central and MCP | MWA control plane; owning host executes | Messaging, delegation and workflow UI/contracts implemented; authenticated transports, dispatcher, durable scheduler and host callbacks absent |
-| MWA-ACTIVITY | Unified event timeline and execution evidence | Append-only evidence projections | Planned |
+| MWA-ORCHESTRATION | Delegate and coordinate work across Muse, WW, Central and MCP | MWA control plane; owning host executes | Messaging/delegation/workflow UI plus DAG planning and parallel waves; real dispatch, barriers, conflict resolution and synthesis absent |
+| MWA-ACTIVITY | Unified event timeline and execution evidence | Append-only evidence projections | Browser-side WW request traces and sequenced event validation implemented; signed host event ingestion, durable audit and independent verifier absent |
 | MWA-ADMIN | Users, roles, policies, scopes, audit and revocation | MWA API/admin service | Planned |
 | MWA-MCP | MCP server/connector discovery and management | Adapter registry with explicit authorization | Tools/extensions discovery and operation-confirmation UI implemented; MCP registry/adapters absent |
 | MWA-AUTOMATION | Scheduled and conditional workflows | Scheduler + durable execution records | Planned |
@@ -62,7 +62,7 @@ The observed Space has seven content kinds: Space, Chat, Idea, Goal, Connector, 
 | MWA-HOST-PROTOCOL | Versioned host discovery/delegation | `mwa-host/1` descriptors, scopes, receipts and evidence states | Client types/validators/tests and shared Space schema committed; transport/host adapter absent |
 | MUSE-TO-MWA | Secure launch and context handoff | PKCE + one-time nonce + explicit context consent | Contract only; native Muse and MWA identity service unavailable |
 | MWA-TO-MUSE | Discover/invoke Muse capabilities | Authenticated host registry and operation transport | Registry UI and API contract; Muse adapter absent |
-| WW-INTEGRATION | WW health/runtime/Gemini review | Authenticated `X-API-Key` local API | Health/runtime and model-only review UI implemented; full tools/RAB bridge absent |
+| WW-INTEGRATION | WW health/runtime/Gemini and authorized tools | Authenticated `X-API-Key` local API | Health/runtime, Gemini Web review, metering and read-only `read_file`/`list_dir` client; privileged/RAB relay remains device-local and absent |
 
 ## Native Muse audit still required
 
@@ -77,3 +77,8 @@ MWA includes workspace/Space management, preferences, shared-data cache foundati
 ## Pass 23–28 implementation update
 
 The MWA shell now exposes Central bridge and orchestration workspaces. Agent manifests, message records, delegation records and workflow state transitions have typed client validators and tests. These are client-side surfaces and contracts only. Central's repository ledger is not treated as an authenticated transport, and no reciprocal runtime acceptance is claimed. See [Pass 23–28 outcomes](outcomes/pass-23.md), [24](outcomes/pass-24.md), [25](outcomes/pass-25.md), [26](outcomes/pass-26.md), [27](outcomes/pass-27.md), [28](outcomes/pass-28.md).
+
+
+## Pass 29–34 implementation update
+
+MWA now validates execution trace events with deduplication, sequence-gap recovery and separate verification events; plans multi-agent dependency waves; discovers WW's actual remote capability allowlist; routes Gemini through WW's authenticated browser session; documents Central's canonical message/thread/work/review/event mapping; and validates event-sync envelopes, receipts, origin loops and contiguous cursors. These remain client/protocol implementations. No authenticated Central receiver, durable cross-host event service, privileged WW HTTP approval relay or physical-device E2E has been verified. See the six outcome reports under `outcomes/pass-29.md` through `pass-34.md`.
