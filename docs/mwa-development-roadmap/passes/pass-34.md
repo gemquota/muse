@@ -1,7 +1,7 @@
 # Pass 34: Bidirectional events and synchronization
 
 - **Phase:** 6. WW, Gemini and Central production integration
-- **Status:** Planned
+- **Status:** Blocked — event envelope, dedupe and cursor protocol implemented; durable cross-host subscription/retry/reconciliation service unavailable.
 - **Estimate:** One focused development cycle
 - **Dependency:** Previous pass and its accepted outputs, unless dependency review documents safe parallel work.
 
@@ -32,3 +32,6 @@ Repositories and changed paths; commit SHA(s); exact test commands/environment/r
 
 ## Exit status
 Use **PASS** only when acceptance criteria are supported by evidence. Use **BLOCKED** for missing external access/dependencies and **FAIL** when attempted work does not meet criteria. A timeout is ambiguous, not automatically a failure.
+
+
+Outcome: [Pass 34 report](../outcomes/pass-34.md).
