@@ -72,7 +72,7 @@ For each native capability record a stable ID, entry point, behaviour, input/out
 
 ## Current target implementation
 
-MWA includes workspace/Space management, preferences, shared-data cache foundations, chat and agent invocation surfaces, knowledge/files/tools workspaces, Help/Notifications, host registry and a WW health/runtime/Gemini-review client. These are browser clients and contracts, not proof of deployed services. See Pass 11–22 outcomes and the [parity acceptance plan](https://github.com/gemquota/mwa/blob/main/docs/PARITY-ACCEPTANCE-PLAN.md).
+MWA includes workspace/Space management, preferences, shared-data cache foundations, chat and agent invocation surfaces, knowledge/files/tools workspaces, Help/Notifications, host registry, agent messaging/delegation/workflow UI, multi-agent DAG planning, execution trace observations, WW read-only tool discovery and Gemini Web-session review. These are browser clients and contracts, not proof of deployed services. See Pass 11–34 outcomes and the [parity acceptance plan](https://github.com/gemquota/mwa/blob/main/docs/PARITY-ACCEPTANCE-PLAN.md).
 
 ## Pass 23–28 implementation update
 
