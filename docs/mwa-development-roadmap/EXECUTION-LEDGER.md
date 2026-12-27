@@ -44,10 +44,10 @@
 | 36 | 7 | MCP ecosystem management | **Blocked — normalized registry and local draft UI; MCP transport/discovery/auth vault absent** | [Outcome](outcomes/pass-36.md); MWA `cb33333`, `c93bc3f`, `db89158` |
 | 37 | 7 | Automation and scheduling | **Blocked — trigger/condition/retry model and paused drafts; durable scheduler/worker absent** | [Outcome](outcomes/pass-37.md); MWA `1cdef23`, `bb1f052`, `e039007` |
 | 38 | 7 | Advanced project management | **Blocked — project graph/evidence progress model and local drafts; persistence/agent dispatch absent** | [Outcome](outcomes/pass-38.md); MWA `2ba7405`, `fa27fea`, `2865cc0` |
-| 39 | 7 | Unified knowledge environment | Planned | — |
-| 40 | 7 | Advanced administration | Planned | — |
-| 41 | 8 | Full-system validation | Planned | — |
-| 42 | 8 | Production release | Planned | — |
+| 39 | 7 | Unified knowledge environment | **Blocked — federation policy/tests; live adapters and source ACL service absent** | [Outcome](outcomes/pass-39.md); MWA `4db75ee`, `0278072`
+| 40 | 7 | Advanced administration | **Blocked — capability policy/audit validation; authenticated admin control plane absent** | [Outcome](outcomes/pass-40.md); MWA `e6be6a7`, `6119f74`
+| 41 | 8 | Full-system validation | **Blocked — fail-closed readiness gates/tests; device, host, security and restore tests unavailable** | [Outcome](outcomes/pass-41.md); MWA `1898b2c`, `1ccd553`
+| 42 | 8 | Production release | **Blocked — release runbook and gates; no production infrastructure/deployment** | [Outcome](outcomes/pass-42.md); MWA `a05539a`
 | 43 | Reserve | Muse parity gaps | Reserved | — |
 | 44 | Reserve | Architecture/data-model corrections | Reserved | — |
 | 45 | Reserve | Native/browser compatibility | Reserved | — |
@@ -176,3 +176,12 @@ Final MWA revision `a80a5db98351d49b3a0bf86aa18a4b3789d04c36`; [run 52092649416]
 Execution window: 2026-12-27. Added integration resilience primitives (bounded retry/backoff, circuit-breaker transitions, dead-letter validation, credential-version/revocation checks and replay suppression); a normalized MCP server registry with tool/resource/prompt catalogues and owner/workspace gates; automation trigger, condition, retry, pause and idempotency contracts; and project/milestone/deliverable/task dependency models with evidence-derived progress. Added MWA management surfaces for MCP drafts, paused automation drafts and local project drafts. These are browser-side contracts and local drafts, not durable services. Outcomes: [35](outcomes/pass-35.md), [36](outcomes/pass-36.md), [37](outcomes/pass-37.md), [38](outcomes/pass-38.md).
 
 MWA final source revision: `2865cc0eeaae695af21301a49e89b6aaf9c4a8be`. [CI run 52104196071](https://github.com/gemquota/mwa/actions/runs/52104196071) passed `bun test` (46 tests across 9 files, 77 assertions), `bun run typecheck` and `bun run build` (TypeScript + Vite production build). This verifies browser/client code only. Live MCP discovery, scheduler execution, durable persistence, credential vaulting and host/device acceptance remain outstanding.
+
+
+## Passes 39–42 execution record
+
+Final programme source audit and implementation window: 2026-12-28. Pass 39 added deterministic federated knowledge normalization, workspace/actor filtering, source freshness and citation identity checks. Pass 40 added host-scoped capability grant evaluation, expiry/revocation/approval rules and audit-envelope validation. Pass 41 added fail-closed full-system release gates. Pass 42 added the production deployment, backup/restore, smoke-test, monitoring and rollback runbook. MWA documentation: `docs/KNOWLEDGE-FEDERATION.md`, `docs/ADMINISTRATION-AND-CAPABILITIES.md`, `docs/VALIDATION-AND-RELEASE.md`.
+
+MWA source commits: knowledge model `4db75ee219cc9313f0367ea5f2b23ffaf33785dd`; knowledge tests `027807227aa8b8f120e535aa7891e25ddf0a3301`; admin policy `e6be6a7dcc58fae5acbeb1e1d7743f604dc7b12d`; admin tests `6119f746bfa421b15410492481ac35898e7a4714`; release gate `1898b2c70f6635cf3960c7461d845d1387d9eafa`; release tests `1ccd553f007b89dd1dafecf06bd42e05a43f21f0`; release docs `a05539aaf1f0d6f5aa8bf431fa6274ceceacdef1`. CI run `52191555328` was queued at ledger preparation; final conclusion must be updated from the completed workflow run before claiming CI success.
+
+All four passes remain **Blocked**. No authenticated federated search service, central admin API, durable audit store, live host integrations, physical device/security/restore validation, production deployment target, backup provider, monitoring service or rollback rehearsal is available. The implementation and runbook are not a release.
