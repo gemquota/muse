@@ -1,7 +1,7 @@
 # Pass 35: Integration resilience
 
 - **Phase:** 6. WW, Gemini and Central production integration
-- **Status:** Planned
+- **Status:** Blocked — browser/client implementation and CI evidence recorded; live service acceptance remains outstanding
 - **Estimate:** One focused development cycle
 - **Dependency:** Previous pass and its accepted outputs, unless dependency review documents safe parallel work.
 
