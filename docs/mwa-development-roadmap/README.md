@@ -13,7 +13,7 @@ The authoritative roadmap, pass specifications, pass outcome reports and program
 
 **Estimate: 48 passes.** 42 planned development passes and 6 contingency passes.
 
-**Execution position:** Passes 1–28 have been worked through. Passes 23–28 have browser/client implementation and passing CI evidence, but all six remain **Blocked** pending their live service and cross-host acceptance gates. 14 planned passes remain (29–42), plus 6 contingency passes.
+**Execution position:** Passes 1–34 have been worked through. Passes 23–34 have browser/client or protocol implementation and CI/source evidence, but remain **Blocked** pending their live service, host authorization and device acceptance gates. 8 planned passes remain (35–42), plus 6 contingency passes.
 
 ## Individual pass specifications
 - [Pass 01: Muse App capability audit](passes/pass-01.md)
@@ -88,5 +88,11 @@ The authoritative roadmap, pass specifications, pass outcome reports and program
 - [Pass 26 outcome: Agent communication](outcomes/pass-26.md)
 - [Pass 27 outcome: Delegation engine](outcomes/pass-27.md)
 - [Pass 28 outcome: Task and workflow management](outcomes/pass-28.md)
+- [Pass 29 outcome: Execution observability](outcomes/pass-29.md)
+- [Pass 30 outcome: Multi-agent coordination](outcomes/pass-30.md)
+- [Pass 31 outcome: WW full-capability integration](outcomes/pass-31.md)
+- [Pass 32 outcome: Gemini integration](outcomes/pass-32.md)
+- [Pass 33 outcome: Central integration](outcomes/pass-33.md)
+- [Pass 34 outcome: Bidirectional events and synchronization](outcomes/pass-34.md)
 
 Pass specifications are plans. Outcome reports record what was actually inspected, implemented and verified. Do not mark a pass complete based on source declarations, documentation or unverified claims.
