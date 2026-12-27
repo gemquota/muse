@@ -1,7 +1,7 @@
 # Pass 32: Gemini integration
 
 - **Phase:** 6. WW, Gemini and Central production integration
-- **Status:** Planned
+- **Status:** Blocked — Gemini Web-session client and metering view implemented; live authenticated round-trip and quota acceptance unavailable.
 - **Estimate:** One focused development cycle
 - **Dependency:** Previous pass and its accepted outputs, unless dependency review documents safe parallel work.
 
@@ -32,3 +32,6 @@ Repositories and changed paths; commit SHA(s); exact test commands/environment/r
 
 ## Exit status
 Use **PASS** only when acceptance criteria are supported by evidence. Use **BLOCKED** for missing external access/dependencies and **FAIL** when attempted work does not meet criteria. A timeout is ambiguous, not automatically a failure.
+
+
+Outcome: [Pass 32 report](../outcomes/pass-32.md).
