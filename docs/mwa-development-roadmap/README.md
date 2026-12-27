@@ -13,6 +13,8 @@ The authoritative roadmap, pass specifications, pass outcome reports and program
 
 **Estimate: 48 passes.** 42 planned development passes and 6 contingency passes.
 
+**Execution position:** Passes 1–28 have been worked through. Passes 23–28 have browser/client implementation and passing CI evidence, but all six remain **Blocked** pending their live service and cross-host acceptance gates. 14 planned passes remain (29–42), plus 6 contingency passes.
+
 ## Individual pass specifications
 - [Pass 01: Muse App capability audit](passes/pass-01.md)
 - [Pass 02: MWA repository and architecture audit](passes/pass-02.md)
