@@ -157,3 +157,6 @@ Integrated CI for Passes 17–22: final MWA revision `cbb8f10730426385dfca05616d
 ## Passes 23–28 execution record
 
 Added the Central bridge surface and API contract, typed agent registry/message/delegation/workflow models, validation tests, orchestration UI and navigation in `gemquota/mwa`. Added `docs/CENTRAL-AND-ORCHESTRATION.md` describing endpoint contracts, host authority, idempotency, provenance, lifecycle transitions, migration expectations and acceptance commands. Pass 24 remains blocked because no real reciprocal operation or revocation endpoint is available; the other five passes remain blocked on their corresponding deployed host/server services. Outcomes: [23](outcomes/pass-23.md), [24](outcomes/pass-24.md), [25](outcomes/pass-25.md), [26](outcomes/pass-26.md), [27](outcomes/pass-27.md), [28](outcomes/pass-28.md).
+
+
+Integrated CI for Passes 23–28: final MWA revision `2ee8257840548e3ee98e2f1bc1632b20526e701f`; [GitHub Actions run 52037969489](https://github.com/gemquota/mwa/actions/runs/52037969489) passed dependency installation, 15 unit tests across three files, TypeScript typecheck and production build. This verifies browser/client code only. The six passes remain Blocked on live host/backend services and cross-system acceptance.
