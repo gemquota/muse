@@ -34,12 +34,12 @@
 | 26 | 5 | Agent communication | **Blocked — message UI/validation; authenticated delivery transport absent** | [Outcome](outcomes/pass-26.md); MWA `1eecb43`, `12719c4`, `40906a5` |
 | 27 | 5 | Delegation engine | **Blocked — delegation model/UI; dispatcher/callback/cancel bridge absent** | [Outcome](outcomes/pass-27.md); MWA `1eecb43`, `12719c4`, `68a5733` |
 | 28 | 5 | Task and workflow management | **Blocked — workflow UI/transition model; durable scheduler/resume worker absent** | [Outcome](outcomes/pass-28.md); MWA `1eecb43`, `12719c4`, `40906a5`, `68a5733` |
-| 29 | 5 | Execution observability | Planned | — |
-| 30 | 5 | Multi-agent coordination | Planned | — |
-| 31 | 6 | WW full-capability integration | Planned | — |
-| 32 | 6 | Gemini integration | Planned | — |
-| 33 | 6 | Central integration | Planned | — |
-| 34 | 6 | Bidirectional events and synchronization | Planned | — |
+| 29 | 5 | Execution observability | **Blocked — browser trace/event validation; durable signed host events and independent verification absent** | [Outcome](outcomes/pass-29.md); MWA `a80a78a`, `c9e4ff0`, `fab70e1`, `f2bc1a7`, `c5f2a23` |
+| 30 | 5 | Multi-agent coordination | **Blocked — client DAG planner/waves; dispatcher, conflict resolver and synthesis absent** | [Outcome](outcomes/pass-30.md); MWA `d3f3dfb`, `c9e4ff0`, `fa86f18`, `4017db4`, `6ed84cc` |
+| 31 | 6 | WW full-capability integration | **Blocked — WW capability discovery + read-only tools; privileged/RAB relay and device acceptance absent** | [Outcome](outcomes/pass-31.md); WW `d91d47b`, `b9e25ff`, `21309eb`; MWA `fab70e1`, `22e2dbd` |
+| 32 | 6 | Gemini integration | **Blocked — WW authenticated Gemini Web client/metering view; live session/quota acceptance absent** | [Outcome](outcomes/pass-32.md); MWA `fab70e1`, `22e2dbd` |
+| 33 | 6 | Central integration | **Blocked — canonical Central mapping documented; authenticated receiver/context exchange absent** | [Outcome](outcomes/pass-33.md); MWA `2897c63` |
+| 34 | 6 | Bidirectional events and synchronization | **Blocked — event envelope/dedupe/cursor rules; durable cross-host sync service absent** | [Outcome](outcomes/pass-34.md); MWA `91fbbcf`, `1104c0a`, `2897c63` |
 | 35 | 6 | Integration resilience | Planned | — |
 | 36 | 7 | MCP ecosystem management | Planned | — |
 | 37 | 7 | Automation and scheduling | Planned | — |
@@ -160,3 +160,8 @@ Added the Central bridge surface and API contract, typed agent registry/message/
 
 
 Integrated CI for Passes 23–28: final MWA revision `27b829cf469899720523a7ebbb1fe9d9dbbae6de`; [GitHub Actions run 52038066085](https://github.com/gemquota/mwa/actions/runs/52038066085) passed dependency installation, 15 unit tests across three files, TypeScript typecheck and production build. This verifies browser/client code only. The six passes remain Blocked on live host/backend services and cross-system acceptance.
+
+
+## Passes 29–34 execution record
+
+Added execution trace validation and browser-side WW operation observations; a multi-agent DAG planner with dependency barriers; explicit WW remote capability discovery and only the two server-approved read-only tools; Gemini Web session response/timing/metering capture; canonical Central record mapping; and a bidirectional event envelope/receipt/cursor protocol. WW 0.3.0 source audit confirms that privileged writes, shell, Git mutation, network tools and RAB actions remain device-local approval only; MWA does not bypass that boundary. All six passes remain Blocked on live host services, persistent sync and device acceptance. Outcomes: [29](outcomes/pass-29.md), [30](outcomes/pass-30.md), [31](outcomes/pass-31.md), [32](outcomes/pass-32.md), [33](outcomes/pass-33.md), [34](outcomes/pass-34.md).
