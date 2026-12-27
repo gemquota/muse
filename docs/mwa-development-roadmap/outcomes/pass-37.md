@@ -19,3 +19,8 @@
 - Persistent run history, idempotency store, pause/disable enforcement and audit.
 
 **Decision: Blocked.** A cron string in a browser is not a scheduler.
+
+
+## Integrated CI
+
+MWA revision 2865cc0eeaae695af21301a49e89b6aaf9c4a8be passed [CI run 52104196071](https://github.com/gemquota/mwa/actions/runs/52104196071): 46 tests across 9 files (77 assertions), TypeScript typecheck and Vite production build. This is source/build evidence, not live integration acceptance.
