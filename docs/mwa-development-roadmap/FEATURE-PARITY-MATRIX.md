@@ -45,8 +45,8 @@ The observed Space has seven content kinds: Space, Chat, Idea, Goal, Connector, 
 
 | ID | Capability | MWA target | Status |
 |---|---|---|---|
-| MWA-AGENTS | Cross-system agent registry and capability manifests | Browser-native registry backed by authenticated adapters | Muse full-agent invocation/observation UI implemented; host adapter and registry absent |
-| MWA-ORCHESTRATION | Delegate and coordinate work across Muse, WW, Central and MCP | MWA control plane; owning host executes | Planned |
+| MWA-AGENTS | Cross-system agent registry and capability manifests | Browser-native registry backed by authenticated adapters | Typed registry, host manifest refresh request and expiry validation UI implemented; authenticated registration/lease service absent |
+| MWA-ORCHESTRATION | Delegate and coordinate work across Muse, WW, Central and MCP | MWA control plane; owning host executes | Messaging, delegation and workflow UI/contracts implemented; authenticated transports, dispatcher, durable scheduler and host callbacks absent |
 | MWA-ACTIVITY | Unified event timeline and execution evidence | Append-only evidence projections | Planned |
 | MWA-ADMIN | Users, roles, policies, scopes, audit and revocation | MWA API/admin service | Planned |
 | MWA-MCP | MCP server/connector discovery and management | Adapter registry with explicit authorization | Tools/extensions discovery and operation-confirmation UI implemented; MCP registry/adapters absent |
@@ -73,3 +73,7 @@ For each native capability record a stable ID, entry point, behaviour, input/out
 ## Current target implementation
 
 MWA includes workspace/Space management, preferences, shared-data cache foundations, chat and agent invocation surfaces, knowledge/files/tools workspaces, Help/Notifications, host registry and a WW health/runtime/Gemini-review client. These are browser clients and contracts, not proof of deployed services. See Pass 11–22 outcomes and the [parity acceptance plan](https://github.com/gemquota/mwa/blob/main/docs/PARITY-ACCEPTANCE-PLAN.md).
+
+## Pass 23–28 implementation update
+
+The MWA shell now exposes Central bridge and orchestration workspaces. Agent manifests, message records, delegation records and workflow state transitions have typed client validators and tests. These are client-side surfaces and contracts only. Central's repository ledger is not treated as an authenticated transport, and no reciprocal runtime acceptance is claimed. See [Pass 23–28 outcomes](outcomes/pass-23.md), [24](outcomes/pass-24.md), [25](outcomes/pass-25.md), [26](outcomes/pass-26.md), [27](outcomes/pass-27.md), [28](outcomes/pass-28.md).
