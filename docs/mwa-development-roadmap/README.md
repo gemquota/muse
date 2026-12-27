@@ -13,7 +13,7 @@ The authoritative roadmap, pass specifications, pass outcome reports and program
 
 **Estimate: 48 passes.** 42 planned development passes and 6 contingency passes.
 
-**Execution position:** Passes 1–38 have been worked through. Passes 23–38 have browser/client or protocol implementation and CI/source evidence, but remain **Blocked** pending their live service, host authorization, persistence and device acceptance gates. 4 planned passes remain (39–42), plus 6 contingency passes.
+**Execution position:** Passes 1–42 have been worked through at source/documentation level. Passes 23–42 remain **Blocked** pending their live service, host authorization, persistence, device/security acceptance and production deployment gates. No production release has been performed. 6 contingency passes remain.
 
 ## Individual pass specifications
 - [Pass 01: Muse App capability audit](passes/pass-01.md)
@@ -104,3 +104,13 @@ The authoritative roadmap, pass specifications, pass outcome reports and program
 - [Pass 35 outcome: Integration resilience](outcomes/pass-35.md)
 
 Pass specifications are plans. Outcome reports record what was actually inspected, implemented and verified. Do not mark a pass complete based on source declarations, documentation or unverified claims.
+
+
+## Final planned pass outcomes (39–42)
+
+- [Pass 39 outcome: Unified knowledge environment](outcomes/pass-39.md)
+- [Pass 40 outcome: Advanced administration](outcomes/pass-40.md)
+- [Pass 41 outcome: Full-system validation](outcomes/pass-41.md)
+- [Pass 42 outcome: Production release](outcomes/pass-42.md)
+
+The final four passes add federation and governance policy contracts, fail-closed release gates and an operational deployment/rollback runbook. They do not provide the missing backend services or prove production acceptance.
