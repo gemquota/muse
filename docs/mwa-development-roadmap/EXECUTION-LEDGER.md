@@ -28,12 +28,12 @@
 | 20 | 4 | Muse-to-MWA access | **Blocked — PKCE/context handoff contract; native app and MWA auth backend unavailable** | [Outcome](outcomes/pass-20.md); MWA `MUSE-TO-MWA-ACCESS.md` |
 | 21 | 4 | MWA-to-Muse access | **Blocked — host registry UI/protocol contract committed; Muse adapter absent** | [Outcome](outcomes/pass-21.md); MWA `87f07f0`, `7968b12`, `b340f39` |
 | 22 | 4 | WW-to-Muse integration | **Blocked — authenticated WW health/runtime and model-only Gemini review client; full tool/RAB bridge absent** | [Outcome](outcomes/pass-22.md); MWA `87f07f0`, `7968b12`, `b340f39` |
-| 23 | 4 | Central-to-Muse integration | Planned | — |
-| 24 | 4 | Reciprocal access verification | Planned | — |
-| 25 | 5 | Agent registry | Planned | — |
-| 26 | 5 | Agent communication | Planned | — |
-| 27 | 5 | Delegation engine | Planned | — |
-| 28 | 5 | Task and workflow management | Planned | — |
+| 23 | 4 | Central-to-Muse integration | **Blocked — Central adapter UI/API contract; no live receiver/handshake** | [Outcome](outcomes/pass-23.md); MWA `1eecb43`, `12719c4`, `5b729ab`, `68a5733`, `49db88e` |
+| 24 | 4 | Reciprocal access verification | **Blocked — no real cross-host operation/revocation/idempotency evidence** | [Outcome](outcomes/pass-24.md) |
+| 25 | 5 | Agent registry | **Blocked — typed registry and UI; host-authenticated registration/expiry absent** | [Outcome](outcomes/pass-25.md); MWA `1eecb43`, `12719c4`, `40906a5` |
+| 26 | 5 | Agent communication | **Blocked — message UI/validation; authenticated delivery transport absent** | [Outcome](outcomes/pass-26.md); MWA `1eecb43`, `12719c4`, `40906a5` |
+| 27 | 5 | Delegation engine | **Blocked — delegation model/UI; dispatcher/callback/cancel bridge absent** | [Outcome](outcomes/pass-27.md); MWA `1eecb43`, `12719c4`, `68a5733` |
+| 28 | 5 | Task and workflow management | **Blocked — workflow UI/transition model; durable scheduler/resume worker absent** | [Outcome](outcomes/pass-28.md); MWA `1eecb43`, `12719c4`, `40906a5`, `68a5733` |
 | 29 | 5 | Execution observability | Planned | — |
 | 30 | 5 | Multi-agent coordination | Planned | — |
 | 31 | 6 | WW full-capability integration | Planned | — |
@@ -152,3 +152,8 @@ All six outcomes remain **Blocked** pending the external services and device acc
 
 
 Integrated CI for Passes 17–22: final MWA revision `cbb8f10730426385dfca05616d93aef6b48d595b`; [run 52009843385](https://github.com/gemquota/mwa/actions/runs/52009843385) passed 10 unit tests, TypeScript typecheck and production build. The validation covers the browser application and client protocol validators only; remote runtime acceptance remains blocked.
+
+
+## Passes 23–28 execution record
+
+Added the Central bridge surface and API contract, typed agent registry/message/delegation/workflow models, validation tests, orchestration UI and navigation in `gemquota/mwa`. Added `docs/CENTRAL-AND-ORCHESTRATION.md` describing endpoint contracts, host authority, idempotency, provenance, lifecycle transitions, migration expectations and acceptance commands. Pass 24 remains blocked because no real reciprocal operation or revocation endpoint is available; the other five passes remain blocked on their corresponding deployed host/server services. Outcomes: [23](outcomes/pass-23.md), [24](outcomes/pass-24.md), [25](outcomes/pass-25.md), [26](outcomes/pass-26.md), [27](outcomes/pass-27.md), [28](outcomes/pass-28.md).
