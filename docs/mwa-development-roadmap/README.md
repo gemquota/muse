@@ -13,7 +13,7 @@ The authoritative roadmap, pass specifications, pass outcome reports and program
 
 **Estimate: 48 passes.** 42 planned development passes and 6 contingency passes.
 
-**Execution position:** Passes 1–34 have been worked through. Passes 23–34 have browser/client or protocol implementation and CI/source evidence, but remain **Blocked** pending their live service, host authorization and device acceptance gates. 8 planned passes remain (35–42), plus 6 contingency passes.
+**Execution position:** Passes 1–38 have been worked through. Passes 23–38 have browser/client or protocol implementation and CI/source evidence, but remain **Blocked** pending their live service, host authorization, persistence and device acceptance gates. 4 planned passes remain (39–42), plus 6 contingency passes.
 
 ## Individual pass specifications
 - [Pass 01: Muse App capability audit](passes/pass-01.md)
@@ -50,6 +50,10 @@ The authoritative roadmap, pass specifications, pass outcome reports and program
 - [Pass 32: Gemini integration](passes/pass-32.md)
 - [Pass 33: Central integration](passes/pass-33.md)
 - [Pass 34: Bidirectional events and synchronization](passes/pass-34.md)
+- [Pass 38: Advanced project management](passes/pass-38.md)
+- [Pass 37: Automation and scheduling](passes/pass-37.md)
+- [Pass 36: MCP ecosystem management](passes/pass-36.md)
+- [Pass 35: Integration resilience](passes/pass-35.md)
 - [Pass 35: Integration resilience](passes/pass-35.md)
 - [Pass 36: MCP ecosystem management](passes/pass-36.md)
 - [Pass 37: Automation and scheduling](passes/pass-37.md)
@@ -94,5 +98,9 @@ The authoritative roadmap, pass specifications, pass outcome reports and program
 - [Pass 32 outcome: Gemini integration](outcomes/pass-32.md)
 - [Pass 33 outcome: Central integration](outcomes/pass-33.md)
 - [Pass 34 outcome: Bidirectional events and synchronization](outcomes/pass-34.md)
+- [Pass 38 outcome: Advanced project management](outcomes/pass-38.md)
+- [Pass 37 outcome: Automation and scheduling](outcomes/pass-37.md)
+- [Pass 36 outcome: MCP ecosystem management](outcomes/pass-36.md)
+- [Pass 35 outcome: Integration resilience](outcomes/pass-35.md)
 
 Pass specifications are plans. Outcome reports record what was actually inspected, implemented and verified. Do not mark a pass complete based on source declarations, documentation or unverified claims.
