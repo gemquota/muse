@@ -87,3 +87,13 @@ MWA now validates execution trace events with deduplication, sequence-gap recove
 ## Pass 35–38 implementation update
 
 MWA now includes source-level resilience policies (retry/backoff, circuit-breaker state, dead-letter validation, replay guards and credential-version checks); a normalized MCP registry and tool/resource/prompt catalogue contract; event/schedule automation definitions with conditions, idempotency, retry and pause semantics; and project/task/milestone/deliverable models with dependency validation and evidence-derived progress. Connectors, Work and Projects navigation expose local draft workspaces. These additions do not imply MCP transport, credential vaulting, durable scheduling, shared project persistence or agent dispatch. See [Pass 35](outcomes/pass-35.md), [36](outcomes/pass-36.md), [37](outcomes/pass-37.md) and [38](outcomes/pass-38.md).
+
+
+## Final MWA extensions (passes 39–42)
+
+| Capability | MWA source | Implemented contract | Current status |
+|---|---|---|---|
+| Federated knowledge | `src/knowledge/federatedSearch.ts` | Source normalization, workspace/actor filtering, freshness and citation identity | Framework only; live adapters and source ACL service absent |
+| Capability governance | `src/admin/capabilityPolicy.ts` | Host-scoped grants, expiry/revocation and privileged approval checks | Framework only; authenticated admin API and durable audit absent |
+| Release readiness | `src/release/readiness.ts` | Required gates fail closed until evidence-backed PASS | Implemented; all production gates remain open |
+| Production operations | `docs/VALIDATION-AND-RELEASE.md` | Deployment, backup/restore, smoke tests, monitoring and rollback runbook | Documented; no infrastructure deployed |
