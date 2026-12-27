@@ -1,7 +1,7 @@
 # Pass 26: Agent communication
 
 - **Phase:** 5. Agent orchestration and collaboration
-- **Status:** Planned
+- **Status:** Blocked — messaging client contract implemented; authenticated delivery transport unavailable.
 - **Estimate:** One focused development cycle
 - **Dependency:** Previous pass and its accepted outputs, unless dependency review documents safe parallel work.
 
@@ -32,3 +32,6 @@ Repositories and changed paths; commit SHA(s); exact test commands/environment/r
 
 ## Exit status
 Use **PASS** only when acceptance criteria are supported by evidence. Use **BLOCKED** for missing external access/dependencies and **FAIL** when attempted work does not meet criteria. A timeout is ambiguous, not automatically a failure.
+
+
+Outcome: [Pass 26 report](../outcomes/pass-26.md).
