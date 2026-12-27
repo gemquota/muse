@@ -1,7 +1,7 @@
 # Pass 29: Execution observability
 
 - **Phase:** 5. Agent orchestration and collaboration
-- **Status:** Planned
+- **Status:** Blocked — browser trace and event validation implemented; authenticated durable host event ingestion and independent verification unavailable.
 - **Estimate:** One focused development cycle
 - **Dependency:** Previous pass and its accepted outputs, unless dependency review documents safe parallel work.
 
@@ -32,3 +32,6 @@ Repositories and changed paths; commit SHA(s); exact test commands/environment/r
 
 ## Exit status
 Use **PASS** only when acceptance criteria are supported by evidence. Use **BLOCKED** for missing external access/dependencies and **FAIL** when attempted work does not meet criteria. A timeout is ambiguous, not automatically a failure.
+
+
+Outcome: [Pass 29 report](../outcomes/pass-29.md).
