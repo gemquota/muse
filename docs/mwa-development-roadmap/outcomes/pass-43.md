@@ -16,7 +16,7 @@ The shared Muse Space source has Ideas, Goals, Feed, Library, a unified folder t
 
 ## Evidence
 - MWA source revision: `e8c6e801770b466513f50dd5b984e559d2d2f533`.
-- MWA CI [run 52199447679](https://github.com/gemquota/mwa/actions/runs/52199447679) passed 70 tests across 14 files, 114 assertions, TypeScript typecheck and Vite production build.
+- MWA CI [run 52199447679](https://github.com/gemquota/mwa/actions/runs/52199447679) passed 71 tests across 14 files, 115 assertions, TypeScript typecheck and Vite production build.
 - Tests: `src/parity/spaceContent.test.ts`, `src/data/migrations.test.ts`.
 
 ## Remaining blockers
