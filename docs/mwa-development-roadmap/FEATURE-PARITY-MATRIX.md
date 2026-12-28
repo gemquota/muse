@@ -97,3 +97,10 @@ MWA now includes source-level resilience policies (retry/backoff, circuit-breake
 | Capability governance | `src/admin/capabilityPolicy.ts` | Host-scoped grants, expiry/revocation and privileged approval checks | Framework only; authenticated admin API and durable audit absent |
 | Release readiness | `src/release/readiness.ts` | Required gates fail closed until evidence-backed PASS | Implemented; all production gates remain open |
 | Production operations | `docs/VALIDATION-AND-RELEASE.md` | Deployment, backup/restore, smoke tests, monitoring and rollback runbook | Documented; no infrastructure deployed |
+
+
+## Contingency passes 43–44 implementation update
+
+MWA's Ideas, Goals, Feed, Library and Organise routes now use browser-local IndexedDB-backed content workspaces with explicit local-only provenance, create/search/filter/pin/archive/folder assignment and nested folder creation. Muse Space live agent, feed provider, connector actions, peer sync and platform launch remain host-delegated. See [Pass 43 outcome](outcomes/pass-43.md).
+
+Canonical data schema v3 corrects host-local ID collisions using workspace/owner/host/kind/entity identity, adds provenance/origin/tombstone and mutation delivery metadata, migrates legacy record/outbox stores non-destructively, scopes outbox idempotency by destination, and preserves pending edits/conflicts. See [Pass 44 outcome](outcomes/pass-44.md).
