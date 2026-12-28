@@ -50,14 +50,14 @@
 | 42 | 8 | Production release | **Blocked — release runbook and gates; no production infrastructure/deployment** | [Outcome](outcomes/pass-42.md); MWA `a05539a`
 | 43 | Contingency | Muse parity gaps | **Blocked — browser-local content parity implemented; native Muse/live sync acceptance absent** | [Outcome](outcomes/pass-43.md); MWA `e8c6e80`
 | 44 | Contingency | Architecture/data-model corrections | **Blocked — schema v3 and migration policy implemented; browser fixture/backend migration acceptance absent** | [Outcome](outcomes/pass-44.md); MWA `e8c6e80`
-| 45 | Reserve | Native/browser compatibility | **Blocked — capability-based runtime assessment and compatibility contract implemented; CI and physical browser/device matrix pending** | [Outcome](outcomes/pass-45.md); MWA `4d14749`, `22d8bb7`, `5e2bb88` |
-| 46 | Reserve | WW/Central/MCP integration failures | **Blocked — host/event, retry/circuit and MCP policy hardening implemented; CI and live host acceptance pending** | [Outcome](outcomes/pass-46.md); MWA `a061fb2`, `b841443`, `f063f41`, `6fc0f14` |
-| 47 | Reserve | Performance/security/reliability | Reserved | — |
-| 48 | Reserve | Final acceptance/release blockers | Reserved | — |
+| 45 | Contingency | Native/browser compatibility | **Blocked — runtime capability contract and CI passed; physical browser/device matrix pending** | [Outcome](outcomes/pass-45.md); MWA `2936262`; CI run 52200917470 |
+| 46 | Contingency | WW/Central/MCP integration failures | **Blocked — protocol hardening and CI passed; live host acceptance pending** | [Outcome](outcomes/pass-46.md); MWA `2936262`; CI run 52200917470 |
+| 47 | Contingency | Performance/security/reliability | **Blocked — retry/circuit/dead-letter hardening implemented; CI and production profiling/security acceptance pending** | [Outcome](outcomes/pass-47.md); MWA `9ff9d80`, `7abc05b`; final CI pending |
+| 48 | Contingency | Final acceptance/release blockers | **Blocked — evidence-bound release gates implemented; CI and all external release gates pending** | [Outcome](outcomes/pass-48.md); MWA `972e219`, `13343d7`; final CI pending |
 
-## Passes 45–46 execution record
+## Passes 45–48 execution record
 
-Pass 45 added a browser capability assessment that blocks missing secure-context, IndexedDB or Web Crypto primitives and reports optional feature degradation; the browser compatibility contract defines Android/desktop/browser acceptance without claiming physical device results. Pass 46 hardened host/delegation/event validation, separated evidence-backed verification from executor state, made retry policy validation explicit, restricted half-open circuit probes to one in flight, and tightened MCP endpoint/risk-grant validation. MWA CI [run 52200917470](https://github.com/gemquota/mwa/actions/runs/52200917470) passed 79 tests across 15 files (142 assertions), TypeScript typecheck and Vite production build at revision 2936262923b6dc4625874c338d2b1c61c6218bef; see [Pass 45](outcomes/pass-45.md) and [Pass 46](outcomes/pass-46.md).
+Pass 45 added a browser capability assessment that blocks missing secure-context, IndexedDB or Web Crypto primitives and reports optional feature degradation; the browser compatibility contract defines Android/desktop/browser acceptance without claiming physical device results. Pass 46 hardened host/delegation/event validation, separated evidence-backed verification from executor state, made retry policy validation explicit, restricted half-open circuit probes to one in flight, and tightened MCP endpoint/risk-grant validation. Pass 47 bounded retry amplification, validates circuit state/clock arithmetic and limits dead-letter/replay metadata. Pass 48 makes release readiness evidence-bound, requiring HTTPS evidence, timestamp, operator, environment and exact commit for every required PASS gate; the gate inventory now includes performance, reliability and accessibility. Final integrated MWA CI evidence is recorded after the Pass 47–48 source changes in [Pass 47](outcomes/pass-47.md) and [Pass 48](outcomes/pass-48.md).
 
 ## Pass 1 execution record
 
