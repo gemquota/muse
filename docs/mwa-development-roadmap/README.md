@@ -13,7 +13,7 @@ The authoritative roadmap, pass specifications, pass outcome reports and program
 
 **Estimate: 48 passes.** 42 planned development passes and 6 contingency passes.
 
-**Execution position:** Passes 1–44 have been worked through at source/documentation level. Passes 23–42 remain **Blocked** pending their live service, host authorization, persistence, device/security acceptance and production deployment gates. No production release has been performed. 4 contingency passes remain (45–48).
+**Execution position:** Passes 1–44 have been worked through at source/documentation level. Passes 23–44 remain **Blocked** pending their live service, host authorization, persistence, device/security acceptance and production deployment gates. No production release has been performed. 4 contingency passes remain (45–48).
 
 ## Individual pass specifications
 - [Pass 01: Muse App capability audit](passes/pass-01.md)
@@ -108,7 +108,7 @@ The authoritative roadmap, pass specifications, pass outcome reports and program
 Pass specifications are plans. Outcome reports record what was actually inspected, implemented and verified. Do not mark a pass complete based on source declarations, documentation or unverified claims.
 
 
-## Final planned pass outcomes (39–42)
+## Final planned and contingency outcomes (39–44)
 
 - [Pass 39 outcome: Unified knowledge environment](outcomes/pass-39.md)
 - [Pass 40 outcome: Advanced administration](outcomes/pass-40.md)
@@ -117,4 +117,4 @@ Pass specifications are plans. Outcome reports record what was actually inspecte
 - [Pass 43 outcome: Muse parity gaps](outcomes/pass-43.md)
 - [Pass 44 outcome: Architecture/data-model corrections](outcomes/pass-44.md)
 
-The final four passes add federation and governance policy contracts, fail-closed release gates and an operational deployment/rollback runbook. MWA CI [run 52191703240](https://github.com/gemquota/mwa/actions/runs/52191703240) passed 60 tests across 12 files, 92 assertions, TypeScript typecheck and Vite production build at revision `908181693fd2a5d64aa729667cf455ca43ad63fa`. They do not provide the missing backend services or prove production acceptance.
+Passes 39–42 added federation/governance contracts, fail-closed release gates and a deployment runbook. Contingency passes 43–44 closed selected browser-native Muse Space content gaps and corrected host-qualified identity, IndexedDB migration and conflict semantics. MWA CI [run 52199447679](https://github.com/gemquota/mwa/actions/runs/52199447679) passed 70 tests across 14 files, 114 assertions, TypeScript typecheck and Vite production build at revision `e8c6e801770b466513f50dd5b984e559d2f533`. The programme remains blocked on native Muse, live services, backend migration and production acceptance.
