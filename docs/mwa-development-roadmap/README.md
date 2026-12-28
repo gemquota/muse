@@ -13,7 +13,7 @@ The authoritative roadmap, pass specifications, pass outcome reports and program
 
 **Estimate: 48 passes.** 42 planned development passes and 6 contingency passes.
 
-**Execution position:** Passes 1–46 have been worked through at source/documentation level. Passes 23–46 remain **Blocked** pending their live service, host authorization, persistence, device/security acceptance and production deployment gates. No production release has been performed. 2 contingency passes remain (47–48).
+**Execution position:** All 48 passes have been worked through at source/documentation level. Passes 23–48 remain **Blocked** pending live services, host authorization, persistence, device/security/performance/accessibility acceptance and production release gates. No production release has been performed. No contingency passes remain.
 
 ## Individual pass specifications
 - [Pass 01: Muse App capability audit](passes/pass-01.md)
@@ -66,6 +66,8 @@ The authoritative roadmap, pass specifications, pass outcome reports and program
 - [Pass 44: Architecture/data-model corrections](passes/pass-44.md)
 - [Pass 45: Native/browser compatibility](passes/pass-45.md)
 - [Pass 46: WW/Central/MCP integration failure containment](passes/pass-46.md)
+- [Pass 47: Performance, security and reliability](passes/pass-47.md)
+- [Pass 48: Final acceptance and release blockers](passes/pass-48.md)
 
 ## Pass outcomes
 - [Pass 1 outcome: Muse App capability audit](outcomes/pass-01.md)
@@ -110,7 +112,7 @@ The authoritative roadmap, pass specifications, pass outcome reports and program
 Pass specifications are plans. Outcome reports record what was actually inspected, implemented and verified. Do not mark a pass complete based on source declarations, documentation or unverified claims.
 
 
-## Final planned and contingency outcomes (39–46)
+## Final planned and contingency outcomes (39–48)
 
 - [Pass 39 outcome: Unified knowledge environment](outcomes/pass-39.md)
 - [Pass 40 outcome: Advanced administration](outcomes/pass-40.md)
@@ -120,5 +122,7 @@ Pass specifications are plans. Outcome reports record what was actually inspecte
 - [Pass 44 outcome: Architecture/data-model corrections](outcomes/pass-44.md)
 - [Pass 45 outcome: Native/browser compatibility](outcomes/pass-45.md)
 - [Pass 46 outcome: WW/Central/MCP integration failure containment](outcomes/pass-46.md)
+- [Pass 47 outcome: Performance, security and reliability](outcomes/pass-47.md)
+- [Pass 48 outcome: Final acceptance and release blockers](outcomes/pass-48.md)
 
 Passes 39–42 added federation/governance contracts, fail-closed release gates and a deployment runbook. Contingency passes 43–44 closed selected browser-native Muse Space content gaps and corrected host-qualified identity, IndexedDB migration and conflict semantics. Pass 45 added capability-based browser runtime readiness; Pass 46 hardened host event, retry/circuit and MCP policy validation. MWA CI [run 52199989287](https://github.com/gemquota/mwa/actions/runs/52199989287) passed 71 tests across 14 files, 115 assertions, TypeScript typecheck and Vite production build at revision `940909e0b19afd6ea9de809063eee001f5cad685`. The programme remains blocked on native Muse, live services, backend migration and production acceptance.
