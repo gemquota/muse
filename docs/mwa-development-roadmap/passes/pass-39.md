@@ -1,7 +1,7 @@
 # Pass 39: Unified knowledge environment
 
 - **Phase:** 7. Major MWA extensions
-- **Status:** Planned
+- **Status:** Blocked — source implementation/runbook completed; live acceptance gate remains open
 - **Estimate:** One focused development cycle
 - **Dependency:** Previous pass and its accepted outputs, unless dependency review documents safe parallel work.
 
