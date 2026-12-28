@@ -1,7 +1,7 @@
 # Pass 42: Production release
 
 - **Phase:** 8. Production hardening and release
-- **Status:** Planned
+- **Status:** Blocked — source implementation/runbook completed; live acceptance gate remains open
 - **Estimate:** One focused development cycle
 - **Dependency:** Previous pass and its accepted outputs, unless dependency review documents safe parallel work.
 
