@@ -113,4 +113,4 @@ Pass specifications are plans. Outcome reports record what was actually inspecte
 - [Pass 41 outcome: Full-system validation](outcomes/pass-41.md)
 - [Pass 42 outcome: Production release](outcomes/pass-42.md)
 
-The final four passes add federation and governance policy contracts, fail-closed release gates and an operational deployment/rollback runbook. They do not provide the missing backend services or prove production acceptance.
+The final four passes add federation and governance policy contracts, fail-closed release gates and an operational deployment/rollback runbook. MWA CI [run 52191703240](https://github.com/gemquota/mwa/actions/runs/52191703240) passed 60 tests across 12 files, 92 assertions, TypeScript typecheck and Vite production build at revision `908181693fd2a5d64aa729667cf455ca43ad63fa`. They do not provide the missing backend services or prove production acceptance.
