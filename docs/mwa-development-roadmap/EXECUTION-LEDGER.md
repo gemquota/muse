@@ -50,10 +50,14 @@
 | 42 | 8 | Production release | **Blocked — release runbook and gates; no production infrastructure/deployment** | [Outcome](outcomes/pass-42.md); MWA `a05539a`
 | 43 | Contingency | Muse parity gaps | **Blocked — browser-local content parity implemented; native Muse/live sync acceptance absent** | [Outcome](outcomes/pass-43.md); MWA `e8c6e80`
 | 44 | Contingency | Architecture/data-model corrections | **Blocked — schema v3 and migration policy implemented; browser fixture/backend migration acceptance absent** | [Outcome](outcomes/pass-44.md); MWA `e8c6e80`
-| 45 | Reserve | Native/browser compatibility | Reserved | — |
-| 46 | Reserve | WW/Central/MCP integration failures | Reserved | — |
+| 45 | Reserve | Native/browser compatibility | **Blocked — capability-based runtime assessment and compatibility contract implemented; CI and physical browser/device matrix pending** | [Outcome](outcomes/pass-45.md); MWA `4d14749`, `22d8bb7`, `5e2bb88` |
+| 46 | Reserve | WW/Central/MCP integration failures | **Blocked — host/event, retry/circuit and MCP policy hardening implemented; CI and live host acceptance pending** | [Outcome](outcomes/pass-46.md); MWA `a061fb2`, `b841443`, `f063f41`, `6fc0f14` |
 | 47 | Reserve | Performance/security/reliability | Reserved | — |
 | 48 | Reserve | Final acceptance/release blockers | Reserved | — |
+
+## Passes 45–46 execution record
+
+Pass 45 added a browser capability assessment that blocks missing secure-context, IndexedDB or Web Crypto primitives and reports optional feature degradation; the browser compatibility contract defines Android/desktop/browser acceptance without claiming physical device results. Pass 46 hardened host/delegation/event validation, separated evidence-backed verification from executor state, made retry policy validation explicit, restricted half-open circuit probes to one in flight, and tightened MCP endpoint/risk-grant validation. MWA CI is pending for the combined source head at report time; see [Pass 45](outcomes/pass-45.md) and [Pass 46](outcomes/pass-46.md).
 
 ## Pass 1 execution record
 
