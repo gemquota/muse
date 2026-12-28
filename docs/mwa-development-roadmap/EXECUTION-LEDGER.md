@@ -57,7 +57,7 @@
 
 ## Passes 45–46 execution record
 
-Pass 45 added a browser capability assessment that blocks missing secure-context, IndexedDB or Web Crypto primitives and reports optional feature degradation; the browser compatibility contract defines Android/desktop/browser acceptance without claiming physical device results. Pass 46 hardened host/delegation/event validation, separated evidence-backed verification from executor state, made retry policy validation explicit, restricted half-open circuit probes to one in flight, and tightened MCP endpoint/risk-grant validation. MWA CI [run 52200794673](https://github.com/gemquota/mwa/actions/runs/52200794673) passed 79 tests across 15 files (142 assertions), TypeScript typecheck and Vite production build at revision e7c95909c29b69fa1352b2c2b7b4a67440ca6ebf; see [Pass 45](outcomes/pass-45.md) and [Pass 46](outcomes/pass-46.md).
+Pass 45 added a browser capability assessment that blocks missing secure-context, IndexedDB or Web Crypto primitives and reports optional feature degradation; the browser compatibility contract defines Android/desktop/browser acceptance without claiming physical device results. Pass 46 hardened host/delegation/event validation, separated evidence-backed verification from executor state, made retry policy validation explicit, restricted half-open circuit probes to one in flight, and tightened MCP endpoint/risk-grant validation. MWA CI [run 52200917470](https://github.com/gemquota/mwa/actions/runs/52200917470) passed 79 tests across 15 files (142 assertions), TypeScript typecheck and Vite production build at revision 2936262923b6dc4625874c338d2b1c61c6218bef; see [Pass 45](outcomes/pass-45.md) and [Pass 46](outcomes/pass-46.md).
 
 ## Pass 1 execution record
 
