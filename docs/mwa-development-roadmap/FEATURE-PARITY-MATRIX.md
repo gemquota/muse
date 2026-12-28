@@ -19,15 +19,15 @@ Status meanings: **Source observed** means present in Space source; **Port plann
 | CHAT-CHANNELS | Channel chat | `sections.tsx`, chat classification | Browser-native + sync adapter | Not implemented; channel adapter required |
 | CHAT-MAIN-HANDOFF | Ask Gang to publish instruction to real Muse main chat | `handoffToMainChat`, report callback | Host-delegated | Requires Muse host agent and callback identity validation |
 | SPACE-CATALOG | Space inventory, tiles and launch | `sections.tsx`, `tiles.tsx`, launch actions | Browser-native catalogue + host-delegated launch | Catalogue port planned; launch requires host |
-| CONTENT-IDEAS | Ideas and promotion | `KindSection`, promotion actions | Browser-native | Port planned |
-| CONTENT-GOALS | Goals and milestones | `KindSection`, milestone actions | Browser-native | Port planned |
-| CONTENT-FEED | Feed topics/items, save, dismiss, refresh | `FeedSection`, feed actions | Browser-native + research provider | UI port planned; refresh provider required |
-| CONTENT-LIBRARY | Library catalogue and inventory sync | `KindSection`, sync actions | Browser-native + source sync | Port planned |
+| CONTENT-IDEAS | Ideas and promotion | `KindSection`, promotion actions | Browser-native | Browser-local create/search/pin/archive/folder management implemented; not synced |
+| CONTENT-GOALS | Goals and milestones | `KindSection`, milestone actions | Browser-native | Browser-local goals, target dates, archive and folder management; milestones/agent progress remain delegated |
+| CONTENT-FEED | Feed topics/items, save, dismiss, refresh | `FeedSection`, feed actions | Browser-native + research provider | Browser-local topics and saved references; live refresh provider and dismiss/save-to-Library workflow pending |
+| CONTENT-LIBRARY | Library catalogue and inventory sync | `KindSection`, sync actions | Browser-native + source sync | Browser-local reference records and source URLs; live inventory sync/export pending |
 | CONNECTOR-CATALOG | Connector catalogue and status | `catalog.ts`, sync actions | Browser-native + adapters | Still pending; tools/extensions catalogue is a separate MWA surface and does not imply connector parity |
 | CONNECTOR-OPS | Propose/approve/reject/claim/execute/verify | `connector-operations.ts`, actions | Shared contract + host/provider adapter | Framework only; provider adapters absent |
 | FILES-SNAPSHOT | Agent-pushed file tree snapshot | `files.tsx`, file actions | Browser-native snapshot viewer | Separate API-backed file catalogue/upload/preview UI implemented; storage and host snapshot bridge absent |
 | FILES-PREVIEW | Explicit text preview callback | file actions/callback | Host-delegated | Requires source-side preview provider |
-| ORGANISATION | Nested folders, breadcrumbs, bulk filing, global search | `tree.tsx`, folder actions | Browser-native | Port planned |
+| ORGANISATION | Nested folders, breadcrumbs, bulk filing, global search | `tree.tsx`, folder actions | Browser-native | Browser-local nested folder creation, filtering and content filing; full shared tree/bulk operations pending |
 | LAYOUT-TILES | Grid/list, reorder, resize, pin, archive, tile appearance | `tiles.tsx`, layout actions | Browser-native | Port planned |
 | LAYOUT-DRAWER | Reorder/hide/custom drawer entries | `drawer.tsx`, layout actions | Browser-native | Port planned |
 | WORK-TRACKING | Hierarchical work items and lifecycle | `work.tsx`, schema/actions | Browser-native + execution adapters | Port planned |
@@ -104,3 +104,6 @@ MWA now includes source-level resilience policies (retry/backoff, circuit-breake
 MWA's Ideas, Goals, Feed, Library and Organise routes now use browser-local IndexedDB-backed content workspaces with explicit local-only provenance, create/search/filter/pin/archive/folder assignment and nested folder creation. Muse Space live agent, feed provider, connector actions, peer sync and platform launch remain host-delegated. See [Pass 43 outcome](outcomes/pass-43.md).
 
 Canonical data schema v3 corrects host-local ID collisions using workspace/owner/host/kind/entity identity, adds provenance/origin/tombstone and mutation delivery metadata, migrates legacy record/outbox stores non-destructively, scopes outbox idempotency by destination, and preserves pending edits/conflicts. See [Pass 44 outcome](outcomes/pass-44.md).
+
+
+Pass 43 added browser-local parity workspaces for Ideas, Goals, Feed, Library and Organise. The local-only scope is explicit; it does not close native Android or live provider parity. Pass 44 added MWA IndexedDB schema v3 with host-qualified record identity and conservative merge semantics. See [Pass 43](outcomes/pass-43.md) and [Pass 44](outcomes/pass-44.md).
