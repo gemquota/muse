@@ -48,8 +48,8 @@
 | 40 | 7 | Advanced administration | **Blocked — capability policy/audit validation; authenticated admin control plane absent** | [Outcome](outcomes/pass-40.md); MWA `e6be6a7`, `6119f74`
 | 41 | 8 | Full-system validation | **Blocked — fail-closed readiness gates/tests; device, host, security and restore tests unavailable** | [Outcome](outcomes/pass-41.md); MWA `1898b2c`, `1ccd553`
 | 42 | 8 | Production release | **Blocked — release runbook and gates; no production infrastructure/deployment** | [Outcome](outcomes/pass-42.md); MWA `a05539a`
-| 43 | Reserve | Muse parity gaps | Reserved | — |
-| 44 | Reserve | Architecture/data-model corrections | Reserved | — |
+| 43 | Contingency | Muse parity gaps | **Blocked — browser-local content parity implemented; native Muse/live sync acceptance absent** | [Pass spec](passes/pass-43.md); outcome pending; MWA source `SpaceContentWorkspace.tsx`
+| 44 | Contingency | Architecture/data-model corrections | **Blocked — schema v3 and migration policy implemented; browser fixture/backend migration acceptance absent** | [Pass spec](passes/pass-44.md); outcome pending; MWA `src/data/migrations.ts`, `src/data/indexedDb.ts`
 | 45 | Reserve | Native/browser compatibility | Reserved | — |
 | 46 | Reserve | WW/Central/MCP integration failures | Reserved | — |
 | 47 | Reserve | Performance/security/reliability | Reserved | — |
