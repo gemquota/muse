@@ -20,3 +20,9 @@ Dispatch, acknowledgement, execution, observation and verification are separate.
 - Canonical data ownership and migration: Passes 2 and 4.
 - Browser support matrix/performance budgets: Pass 10.
 - MCP transport and event transport: Passes 19 and 31–35.
+
+
+| ID | Decision | Status |
+|---|---|---|
+| ADR-006 | Host-qualified record identity across workspace, owner, host, kind and entity ID | Implemented in MWA IndexedDB schema v3; backend adoption pending |
+| ADR-007 | Conservative snapshot merge; pending edits preserved and divergent opaque revisions become conflicts | Implemented in MWA client cache helper; distributed conflict service pending |
