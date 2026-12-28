@@ -107,3 +107,15 @@ Canonical data schema v3 corrects host-local ID collisions using workspace/owner
 
 
 Pass 43 added browser-local parity workspaces for Ideas, Goals, Feed, Library and Organise. The local-only scope is explicit; it does not close native Android or live provider parity. Pass 44 added MWA IndexedDB schema v3 with host-qualified record identity and conservative merge semantics. See [Pass 43](outcomes/pass-43.md) and [Pass 44](outcomes/pass-44.md).
+
+
+## Contingency passes 45–46
+
+| Capability | MWA source | Current status |
+|---|---|---|
+| Browser runtime compatibility | src/compatibility/runtime.ts | Capability-based report with required/optional distinction; physical Android Chrome, desktop Chromium, Firefox and Safari acceptance pending |
+| Host event integrity | src/integrations/protocol.ts | Sequenced event validation and evidence-attributed verification contract; signed host event transport absent |
+| Integration resilience | src/integrations/resilience.ts | Validated retry policies and single-flight half-open circuit probe; durable worker/transport absent |
+| MCP endpoint and invocation policy | src/integrations/mcpRegistry.ts | HTTPS/loopback endpoint checks, explicit write scope and privileged approval; MCP transport and credential vault absent |
+
+Pass 45 and 46 improve source-level compatibility and failure containment. Neither creates native Muse parity, a live WW/Central bridge, an MCP executor, or production authorization services. See [Pass 45](outcomes/pass-45.md) and [Pass 46](outcomes/pass-46.md).
