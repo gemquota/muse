@@ -119,3 +119,14 @@ Pass 43 added browser-local parity workspaces for Ideas, Goals, Feed, Library an
 | MCP endpoint and invocation policy | src/integrations/mcpRegistry.ts | HTTPS/loopback endpoint checks, explicit write scope and privileged approval; MCP transport and credential vault absent |
 
 Pass 45 and 46 improve source-level compatibility and failure containment. Neither creates native Muse parity, a live WW/Central bridge, an MCP executor, or production authorization services. See [Pass 45](outcomes/pass-45.md) and [Pass 46](outcomes/pass-46.md).
+
+
+## Contingency passes 47–48
+
+| Capability | MWA source | Current status |
+|---|---|---|
+| Resilience bounds | `src/integrations/resilience.ts` | Retry attempts and jitter bounded; circuit snapshots and cooldown arithmetic validated; dead-letter/replay metadata bounded. Production load, failure-injection and recovery tests remain pending. |
+| Release evidence | `src/release/readiness.ts` | Required PASS gates need HTTPS evidence, capture timestamp, operator, environment and commit SHA; malformed/duplicate gates fail closed. No evidence store or deployment service exists. |
+| Production acceptance inventory | `src/release/readiness.ts` | CI, identity, persistence/restore, host round trips, security/privacy, performance, reliability, device/browser, accessibility and monitoring/rollback gates defined. All external gates remain unaccepted. |
+
+Passes 47–48 complete the source/documentation contingency sequence, not production acceptance. See [Pass 47](outcomes/pass-47.md) and [Pass 48](outcomes/pass-48.md).
