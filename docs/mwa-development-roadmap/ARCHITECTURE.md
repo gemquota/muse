@@ -76,3 +76,11 @@ Failure, blocked, expired, cancelled and unknown/timeout are distinct states. Ti
 ## Architecture status
 
 This is the documented target architecture. It is not evidence of deployed identity federation, transport, bridge services or reciprocal access. See [Pass 4 outcome](outcomes/pass-04.md) and [Pass 2 outcome](outcomes/pass-02.md).
+
+## ADR-006: Host-qualified record identity
+
+Entity IDs are scoped to their owning host and kind. Browser cache keys must include workspace, ownership domain, host identity and entity kind. A source-local ID is never assumed globally unique. Schema v3 implements this for the IndexedDB cache; server persistence must adopt the same identity model before cross-host projections are enabled.
+
+## ADR-007: Conservative snapshot merge
+
+Opaque provider revisions cannot be lexically ordered. Pending/local-only edits are preserved; divergent revisions become explicit conflicts; identity mismatch is rejected. No silent last-write-wins is permitted. Resolution belongs to the authoritative host or an explicit user/policy decision.
