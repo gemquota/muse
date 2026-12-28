@@ -36,3 +36,12 @@ Each pass is a focused cycle: inspect existing implementation, implement, integr
 
 ## Estimate caveat
 Passes are work increments, not equal-duration units or a calendar commitment. The initial audit may expose additional capabilities or repository dependencies requiring re-estimation.
+
+
+## Final contingency execution update (passes 43–48)
+
+All six contingency passes now have source/documentation outcomes in the execution ledger. Passes 43–44 added selected browser-local Space content parity and schema-v3 identity/migration safeguards. Pass 45 added capability-based browser runtime checks. Pass 46 hardened host/event, retry/circuit and MCP invocation policy contracts. Pass 47 bounded retry/circuit/dead-letter state. Pass 48 made required release gates evidence-bound, including performance, reliability and accessibility.
+
+The final integrated MWA validation for passes 47–48 is [GitHub Actions run 52235737542](https://github.com/gemquota/mwa/actions/runs/52235737542): 83 tests across 15 files, 158 assertions, TypeScript typecheck and Vite production build at revision `60d7482d7bc34f63bcbc7ecb253176b51e9b1fc9`.
+
+**Programme status:** 48/48 passes have source/documentation outcomes. This is not a production release. Native Muse audit, live WW/Central/MCP services, backend persistence and migrations, real browser/device acceptance, security review, load/soak testing, accessibility, backup/restore and rollback rehearsal remain blocked until independently evidenced.
