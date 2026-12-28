@@ -9,8 +9,8 @@ Added MWA's capability-based runtime compatibility assessment in src/compatibili
 - MWA source: [runtime assessment](https://github.com/gemquota/mwa/blob/main/src/compatibility/runtime.ts)
 - Tests: [runtime tests](https://github.com/gemquota/mwa/blob/main/src/compatibility/runtime.test.ts)
 - Contract: [browser compatibility](https://github.com/gemquota/mwa/blob/main/docs/BROWSER-COMPATIBILITY.md)
-- CI: [run 52200794673](https://github.com/gemquota/mwa/actions/runs/52200794673) passed 79 tests across 15 files (142 assertions), TypeScript typecheck and Vite production build.
-- Final validated MWA revision: e7c95909c29b69fa1352b2c2b7b4a67440ca6ebf.
+- CI: [run 52200917470](https://github.com/gemquota/mwa/actions/runs/52200917470) passed 79 tests across 15 files (142 assertions), TypeScript typecheck and Vite production build.
+- Final validated MWA revision: 2936262923b6dc4625874c338d2b1c61c6218bef.
 
 ## Not accepted yet
 
