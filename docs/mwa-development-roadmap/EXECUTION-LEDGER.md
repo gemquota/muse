@@ -48,8 +48,8 @@
 | 40 | 7 | Advanced administration | **Blocked — capability policy/audit validation; authenticated admin control plane absent** | [Outcome](outcomes/pass-40.md); MWA `e6be6a7`, `6119f74`
 | 41 | 8 | Full-system validation | **Blocked — fail-closed readiness gates/tests; device, host, security and restore tests unavailable** | [Outcome](outcomes/pass-41.md); MWA `1898b2c`, `1ccd553`
 | 42 | 8 | Production release | **Blocked — release runbook and gates; no production infrastructure/deployment** | [Outcome](outcomes/pass-42.md); MWA `a05539a`
-| 43 | Contingency | Muse parity gaps | **Blocked — browser-local content parity implemented; native Muse/live sync acceptance absent** | [Pass spec](passes/pass-43.md); outcome pending; MWA source `SpaceContentWorkspace.tsx`
-| 44 | Contingency | Architecture/data-model corrections | **Blocked — schema v3 and migration policy implemented; browser fixture/backend migration acceptance absent** | [Pass spec](passes/pass-44.md); outcome pending; MWA `src/data/migrations.ts`, `src/data/indexedDb.ts`
+| 43 | Contingency | Muse parity gaps | **Blocked — browser-local content parity implemented; native Muse/live sync acceptance absent** | [Outcome](outcomes/pass-43.md); MWA `e8c6e80`
+| 44 | Contingency | Architecture/data-model corrections | **Blocked — schema v3 and migration policy implemented; browser fixture/backend migration acceptance absent** | [Outcome](outcomes/pass-44.md); MWA `e8c6e80`
 | 45 | Reserve | Native/browser compatibility | Reserved | — |
 | 46 | Reserve | WW/Central/MCP integration failures | Reserved | — |
 | 47 | Reserve | Performance/security/reliability | Reserved | — |
@@ -185,3 +185,14 @@ Final programme source audit and implementation window: 2026-12-28. Pass 39 adde
 MWA source commits: knowledge model `4db75ee219cc9313f0367ea5f2b23ffaf33785dd`; knowledge tests `027807227aa8b8f120e535aa7891e25ddf0a3301`; admin policy `e6be6a7dcc58fae5acbeb1e1d7743f604dc7b12d`; admin tests `6119f746bfa421b15410492481ac35898e7a4714`; release gate `1898b2c70f6635cf3960c7461d845d1387d9eafa`; release tests `1ccd553f007b89dd1dafecf06bd42e05a43f21f0`; release docs `a05539aaf1f0d6f5aa8bf431fa6274ceceacdef1`. Integrated MWA CI [run 52191703240](https://github.com/gemquota/mwa/actions/runs/52191703240) passed: 60 tests across 12 files, 92 assertions, TypeScript typecheck and Vite production build. Final MWA code revision: `908181693fd2a5d64aa729667cf455ca43ad63fa`.
 
 All four passes remain **Blocked**. No authenticated federated search service, central admin API, durable audit store, live host integrations, physical device/security/restore validation, production deployment target, backup provider, monitoring service or rollback rehearsal is available. The implementation and runbook are not a release.
+
+
+## Passes 43–44 execution record
+
+Execution window: 2026-12-28. Pass 43 audited the shared Muse Space client source and identified that MWA Ideas, Goals, Feed, Library and Organise were still generic placeholders despite Spaces and Chats having dedicated workspaces. Implemented browser-profile-local IndexedDB content workspaces, create/search/filter/pin/archive/folder assignment, nested folder creation and validation. Full Muse agent, live feed refresh, connectors, peer sync, history import, platform launch and host file snapshots remain delegated/unavailable. Native Android Muse source/runtime was not available.
+
+Pass 44 corrected the host-local entity ID collision in the v1 cache key, added host-qualified deterministic record identity, provenance/origin/tombstone fields, expanded mutation delivery metadata, migrated legacy records/outbox non-destructively into v2 stores, and upgraded outbox idempotency scope to workspace + owner + host + key in IndexedDB schema v3. Snapshot merge preserves local pending/sending/local-only edits, flags divergent opaque revisions as conflicts and rejects invalid identity. This is local cache protection, not a distributed conflict resolver.
+
+MWA final tested source revision: `e8c6e801770b466513f50dd5b984e559d2f533`. [CI run 52199447679](https://github.com/gemquota/mwa/actions/runs/52199447679) passed 70 tests across 14 files, 114 assertions, TypeScript typecheck and Vite production build. Outcome reports: [Pass 43](outcomes/pass-43.md), [Pass 44](outcomes/pass-44.md).
+
+Both passes remain **Blocked** pending native Android Muse audit, real browser v1/v2 IndexedDB fixture upgrade/rollback, backend schema adoption, durable transactional outbox, live host sync, cross-host conflict resolution and physical device acceptance.
